@@ -1,0 +1,10 @@
+# local databases and data
+data/
+*.db
+
+# secrets
+.env
+
+# build output
+bin/
+*.exe
