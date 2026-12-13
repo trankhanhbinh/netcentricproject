@@ -66,8 +66,12 @@ Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B**
 - Decision: ______
 
 ### 2.3 Shared validation function — A
-- Proposed: `internal/auth` exports a Gin middleware and a plain `ParseToken(string) (Claims, error)` so TCP/UDP/WS can verify without Gin.
-- Decision: ______
+- Implemented in PR #2. The parser is a method, not a free function, because it needs the secret:
+  - `tokens := auth.NewTokens(secret, ttl)` — created once in `cmd/backend`, passed to whoever verifies tokens.
+  - `tokens.Parse(raw string) (auth.Identity, error)` — HS256 only, expiry required; any failure wraps `auth.ErrInvalidToken`. Use this from TCP, UDP and WS (no Gin needed).
+  - `auth.RequireAuth(tokens)` Gin middleware (401), `auth.RequireAdmin()` (403, after `RequireAuth`), `auth.CurrentUser(c) auth.Identity`.
+  - `auth.Identity{UserID int64, Username string, Admin bool}` — the only source of the user's identity.
+- Decision: done (A) — B please confirm `/ws` will use `RequireAuth` / `CurrentUser`: ______
 
 ---
 
