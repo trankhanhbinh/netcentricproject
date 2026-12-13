@@ -13,11 +13,28 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"mangahub/internal/auth"
 	"mangahub/internal/config"
+	"mangahub/internal/store"
 )
+
+const tokenTTL = 24 * time.Hour
 
 func main() {
 	cfg := config.Load()
+	if cfg.JWTSecret == "" {
+		log.Fatal("JWT_SECRET is not set (see .env.example)")
+	}
+
+	db, err := store.Open(cfg.BackendDB)
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	defer db.Close()
+	log.Printf("SQLite database: %s", cfg.BackendDB)
+
+	tokens := auth.NewTokens(cfg.JWTSecret, tokenTTL)
+	users := auth.NewUsers(db)
 
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
@@ -27,7 +44,9 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	// TODO(A): open SQLite, register auth/library/admin routes.
+	auth.NewHandler(users, tokens, cfg.AdminUsernames).Routes(api)
+
+	// TODO(A): register library and admin routes behind auth.RequireAuth(tokens).
 	// TODO(A): start TCP sync listener on cfg.TCPAddr and UDP notifier on cfg.UDPAddr.
 	// TODO(B): dial catalog gRPC on cfg.CatalogAddr, register manga and /ws routes.
 

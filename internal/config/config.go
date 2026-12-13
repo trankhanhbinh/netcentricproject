@@ -15,7 +15,7 @@ type Config struct {
 	CatalogAddr string // gRPC catalog service (dial target)
 	BackendDB   string // SQLite file for users and user_library
 
-	JWTSecret      string   // HMAC key for signing JWTs (enforced in the auth step)
+	JWTSecret      string   // HMAC key for signing JWTs (required by cmd/backend)
 	AdminUsernames []string // users allowed to call admin endpoints
 }
 
