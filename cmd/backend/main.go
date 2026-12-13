@@ -1,5 +1,5 @@
-// Command backend runs the MangaHub Gin server and the TCP progress-sync
-// listener in one process. A later step adds the UDP notification listener.
+// Command backend runs the MangaHub Gin server, the TCP progress-sync
+// listener and the UDP new-chapter notifier in one process.
 package main
 
 import (
@@ -14,11 +14,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"mangahub/internal/admin"
 	"mangahub/internal/auth"
 	"mangahub/internal/config"
 	"mangahub/internal/library"
 	"mangahub/internal/store"
 	"mangahub/internal/tcpsync"
+	"mangahub/internal/udpnotify"
 )
 
 const tokenTTL = 24 * time.Hour
@@ -56,10 +58,22 @@ func main() {
 	// TODO(A): swap StaticCatalog for an adapter over B's gRPC catalog client.
 	catalog := library.NewStaticCatalog()
 
+	// UDP: bind now so a busy port fails at startup. The same socket
+	// receives subscribes and sends the new_chapter broadcasts.
+	udpAddr, err := net.ResolveUDPAddr("udp", cfg.UDPAddr)
+	if err != nil {
+		log.Fatalf("UDP address %q: %v", cfg.UDPAddr, err)
+	}
+	udpConn, err := net.ListenUDP("udp", udpAddr)
+	if err != nil {
+		log.Fatalf("UDP listen: %v", err)
+	}
+	notifier := udpnotify.NewServer(tokens, udpConn)
+
 	protected := api.Group("", auth.RequireAuth(tokens))
 	library.NewHandler(library.New(db), catalog, hub).Routes(protected)
+	admin.NewHandler(catalog, notifier).Routes(protected)
 
-	// TODO(A): admin release route and UDP notifier on cfg.UDPAddr.
 	// TODO(B): dial catalog gRPC on cfg.CatalogAddr, register manga and /ws routes.
 
 	srv := &http.Server{
@@ -83,6 +97,11 @@ func main() {
 		if err := hub.Serve(ctx, tcpLn); err != nil {
 			log.Fatalf("TCP server: %v", err)
 		}
+	}()
+
+	go func() {
+		log.Printf("UDP notifications listening on %s", cfg.UDPAddr)
+		notifier.Serve(ctx) // closes the socket when ctx is cancelled
 	}()
 
 	go func() {
