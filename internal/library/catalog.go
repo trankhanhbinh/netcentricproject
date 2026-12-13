@@ -25,4 +25,11 @@ type Catalog interface {
 var (
 	ErrMangaNotFound      = errors.New("manga not found")
 	ErrCatalogUnavailable = errors.New("catalog unavailable")
+
+	// ErrInvalidChapters: a release must raise total_chapters (gRPC
+	// InvalidArgument in contract §1.2).
+	ErrInvalidChapters = errors.New("new total must be greater than the current total")
 )
+
+// ValidMangaID reports whether id has the slug format of contract §1.1.
+func ValidMangaID(id string) bool { return mangaIDRe.MatchString(id) }
