@@ -1,11 +1,12 @@
-// Command backend runs the MangaHub Gin server. Later steps add the TCP
-// progress-sync and UDP notification listeners to this same process.
+// Command backend runs the MangaHub Gin server and the TCP progress-sync
+// listener in one process. A later step adds the UDP notification listener.
 package main
 
 import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,7 +16,9 @@ import (
 
 	"mangahub/internal/auth"
 	"mangahub/internal/config"
+	"mangahub/internal/library"
 	"mangahub/internal/store"
+	"mangahub/internal/tcpsync"
 )
 
 const tokenTTL = 24 * time.Hour
@@ -46,8 +49,17 @@ func main() {
 
 	auth.NewHandler(users, tokens, cfg.AdminUsernames).Routes(api)
 
-	// TODO(A): register library and admin routes behind auth.RequireAuth(tokens).
-	// TODO(A): start TCP sync listener on cfg.TCPAddr and UDP notifier on cfg.UDPAddr.
+	// The TCP hub is also the library's Notifier: after a successful
+	// progress PUT, the handler asks the hub to push the event.
+	hub := tcpsync.NewHub(tokens)
+
+	// TODO(A): swap StaticCatalog for an adapter over B's gRPC catalog client.
+	catalog := library.NewStaticCatalog()
+
+	protected := api.Group("", auth.RequireAuth(tokens))
+	library.NewHandler(library.New(db), catalog, hub).Routes(protected)
+
+	// TODO(A): admin release route and UDP notifier on cfg.UDPAddr.
 	// TODO(B): dial catalog gRPC on cfg.CatalogAddr, register manga and /ws routes.
 
 	srv := &http.Server{
@@ -59,6 +71,19 @@ func main() {
 	// ctx is cancelled on Ctrl+C, which triggers a graceful shutdown below.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// Listen before starting goroutines, so a busy port fails at startup.
+	tcpLn, err := net.Listen("tcp", cfg.TCPAddr)
+	if err != nil {
+		log.Fatalf("TCP listen: %v", err)
+	}
+	go func() {
+		log.Printf("TCP progress sync listening on %s", cfg.TCPAddr)
+		// Serve closes the listener when ctx is cancelled and returns nil.
+		if err := hub.Serve(ctx, tcpLn); err != nil {
+			log.Fatalf("TCP server: %v", err)
+		}
+	}()
 
 	go func() {
 		log.Printf("HTTP listening on %s", cfg.HTTPAddr)
