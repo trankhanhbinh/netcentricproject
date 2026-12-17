@@ -5,12 +5,9 @@ import (
 	"sync"
 )
 
-// StaticCatalog is a fixed, in-memory catalog used by cmd/backend until
-// Person B's gRPC catalog service exists. It also supports UpdateChapters
-// so the admin release (F04) can be demonstrated before then.
-//
-// TODO(A): replace with an adapter over B's catalog client (contract §1.3)
-// and delete this file.
+// StaticCatalog is a fixed, in-memory catalog for tests that need a working
+// Catalog without starting the gRPC service. cmd/backend uses the real
+// catalog through internal/catalogadapter.
 type StaticCatalog struct {
 	// mu guards manga: HTTP handlers run concurrently, and a release
 	// writes while library requests read.

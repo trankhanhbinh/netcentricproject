@@ -14,8 +14,8 @@ import (
 	"mangahub/internal/library"
 )
 
-// ChapterUpdater changes a manga's chapter count in the catalog. Today the
-// StaticCatalog implements it; later an adapter over B's gRPC UpdateChapters.
+// ChapterUpdater changes a manga's chapter count in the catalog.
+// catalogadapter.Adapter implements it over B's gRPC UpdateChapters.
 type ChapterUpdater interface {
 	UpdateChapters(ctx context.Context, id string, total int) (library.Manga, error)
 }
