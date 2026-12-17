@@ -15,8 +15,8 @@ type Manga struct {
 
 // Catalog is what the library needs from the manga catalog. It is defined
 // here, by the consumer, so the library can be tested with a fake and does
-// not depend on the gRPC package. An adapter over Person B's gRPC client
-// will implement it, mapping gRPC NotFound → ErrMangaNotFound and
+// not depend on the gRPC package. catalogadapter.Adapter implements it over
+// Bình's gRPC client, mapping gRPC NotFound → ErrMangaNotFound and
 // Unavailable/DeadlineExceeded → ErrCatalogUnavailable (contract §1.4).
 type Catalog interface {
 	GetManga(ctx context.Context, id string) (Manga, error)

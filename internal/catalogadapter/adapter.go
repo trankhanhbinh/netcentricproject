@@ -1,5 +1,5 @@
-// Package catalogadapter connects Person A's packages (library, admin,
-// health) to Person B's gRPC catalog client. It only translates types and
+// Package catalogadapter connects Phong's packages (library, admin,
+// health) to Bình's gRPC catalog client. It only translates types and
 // errors; the gRPC call, its 2 s deadline and the status-code decoding stay
 // in internal/catalogclient.
 package catalogadapter

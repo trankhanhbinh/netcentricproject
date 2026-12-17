@@ -11,6 +11,8 @@ Source of truth for requirements: `docs/spec.pdf` (v3.0). This file only pins do
 
 Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B** = Person B (gRPC catalog, search/details, WS chat, TUI shell) · **A+B** = shared.
 
+Names: **A** = Phong · **B** = Bình (GitHub `@trankhanhbinh`).
+
 Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11 (Change record).
 
 ---
