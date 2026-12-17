@@ -52,8 +52,8 @@ func main() {
 	// One gRPC connection to the catalog for the whole process (contract
 	// §1.3). grpc.NewClient connects lazily, so the backend still starts when
 	// the catalog is down: requests that need it get 503 and /api/health
-	// reports "catalog":"down" until it comes back. B's manga handler and
-	// A's library/admin/health handlers all share this one client.
+	// reports "catalog":"down" until it comes back. Bình's manga handler and
+	// Phong's library/admin/health handlers all share this one client.
 	catalogClient, err := catalogclient.New(cfg.CatalogAddr)
 	if err != nil {
 		log.Fatalf("catalog client: %v", err)
@@ -65,7 +65,7 @@ func main() {
 	}()
 	log.Printf("catalog gRPC target: %s", cfg.CatalogAddr)
 
-	// The adapter translates B's client types and errors into the ones the
+	// The adapter translates Bình's client types and errors into the ones the
 	// library, admin and health handlers use.
 	catalog := catalogadapter.New(catalogClient)
 

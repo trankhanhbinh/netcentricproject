@@ -26,8 +26,8 @@ var (
 	_ health.Pinger        = (*Adapter)(nil)
 )
 
-// startCatalog runs B's real gRPC catalog (seeded with the demo data) on a
-// random port and returns an adapter connected to it through B's client.
+// startCatalog runs Bình's real gRPC catalog (seeded with the demo data) on a
+// random port and returns an adapter connected to it through Bình's client.
 func startCatalog(t *testing.T) *Adapter {
 	t.Helper()
 	repo, err := catalog.Open(filepath.Join(t.TempDir(), "catalog.db"))
