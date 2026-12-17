@@ -16,8 +16,10 @@ import (
 
 	"mangahub/internal/admin"
 	"mangahub/internal/auth"
+	"mangahub/internal/catalogclient"
 	"mangahub/internal/config"
 	"mangahub/internal/library"
+	"mangahub/internal/manga"
 	"mangahub/internal/store"
 	"mangahub/internal/tcpsync"
 	"mangahub/internal/udpnotify"
@@ -74,7 +76,23 @@ func main() {
 	library.NewHandler(library.New(db), catalog, hub).Routes(protected)
 	admin.NewHandler(catalog, notifier).Routes(protected)
 
-	// TODO(B): dial catalog gRPC on cfg.CatalogAddr, register manga and /ws routes.
+	catalogClient, err := catalogclient.New(cfg.CatalogAddr)
+	if err != nil {
+		log.Fatalf("catalog client: %v", err)
+	}
+	defer func() {
+		if err := catalogClient.Close(); err != nil {
+			log.Printf("close catalog client: %v", err)
+		}
+	}()
+
+	mangaHandler, err := manga.NewHandler(catalogClient)
+	if err != nil {
+		log.Fatalf("manga handler: %v", err)
+	}
+	mangaHandler.Routes(api)
+
+	// TODO(B): register the /ws route.
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
