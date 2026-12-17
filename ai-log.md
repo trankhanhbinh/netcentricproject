@@ -37,3 +37,29 @@ Template per entry:
 - AI suggested: map typed gRPC errors in an A-owned adapter and bound the health probe with a two-second deadline.
 - Verified / changed / rejected: the local implementation's targeted tests/build/vet passed. Before push, remote PR #6 had landed an equivalent adapter and health implementation, so the duplicate local backend commit was dropped during rebase; the remote version was retained. Both implementations reject an out-of-range chapter count; the retained health handler uses a one-second deadline.
 - Why: avoid duplicating or overwriting a concurrent remote change while keeping the agreed error mapping, overflow guard, and independent backend health behavior.
+
+<!-- DRAFT written with the AI from the session history. Rewrite each "Why" in my own words before the report. Person A entries; B's entries are above. The report needs 3 in total. -->
+
+## 2026-12-13 — F03 design: catalog not ready yet
+- Asked: propose files, types, data flow and tests for F03 (library + TCP progress sync) before writing code.
+- AI suggested: put the catalog behind a small `Catalog` interface defined in `internal/library` (consumer-defined interface), and gave three options for the missing gRPC service: a temporary in-memory `StaticCatalog`, tests-only with no wiring, or wait for B's `.proto`.
+- Verified / changed / rejected: I chose the temporary `StaticCatalog`. Handler tests used a fake catalog (401/400/404/409/503 cases), and a manual run with two TCP sessions showed only the *other* session got `progress_updated`. On 2026-12-17, when B's gRPC catalog landed, I replaced the stub with `internal/catalogadapter`; `StaticCatalog` is kept only as a test fake.
+- Why: I could finish and demo F03 without waiting for B, and the interface meant switching to gRPC changed only `main.go` plus one adapter, not the handlers.
+
+## 2026-12-13 — TCP message: `chapter` as `int` was wrong
+- Asked: implement the TCP hub (step 2 of the F03 plan).
+- AI suggested: in the plan, one flat `Message` struct with `Chapter int` without `omitempty`, so that chapter 0 is still sent.
+- Verified / changed / rejected: changed during implementation. With a plain `int`, every message (`auth_ok`, `pong`, …) would also carry `"chapter":0`; with `int` + `omitempty`, a real chapter 0 would disappear. Changed to `Chapter *int` with `omitempty`. Test `TestChapterZeroIsSent` checks that chapter 0 is still delivered.
+- Why: the JSON on the wire must match the contract exactly; a pointer is the usual Go way to tell "not set" from "zero".
+
+## 2026-12-17 — Merge conflict: two catalog connections
+- Asked: open a PR for the catalog adapter + `/api/health`.
+- AI suggested: rebase onto the latest `main`; B's manga/WebSocket commit had also created its own `catalogClient` in `cmd/backend/main.go`, so keep only one connection and share it between B's `manga` handler and my library/admin/health handlers.
+- Verified / changed / rejected: kept one `catalogclient.New(...)` near the top of `main()`, used B's logged `Close()`, left B's manga/ws wiring unchanged. `go build`, `go vet` and `go test ./...` passed on all 15 packages, including B's. The manual end-to-end run (catalog up / down / restarted) was done *before* the rebase, so it still has to be repeated after the merge.
+- Why: contract §1.3 says one gRPC connection created in `cmd/backend` and injected into both sides; two connections to the same service is wasteful and confusing in a demo.
+
+## 2026-12-13 / 12-17 — `gofmt -l` listed almost every file
+- Asked: run the usual checks after wiring the TCP hub into `main.go`.
+- AI suggested: `gofmt -l` listed almost every file, even untouched ones; the AI said this was *probably* CRLF line endings, not bad formatting, but marked it as not yet verified.
+- Verified / changed / rejected: verified on 2026-12-17. Git on Windows converts line endings to CRLF on checkout (`LF will be replaced by CRLF` warnings), and `gofmt` reports CRLF files as unformatted. `tr -d '\r' < cmd/backend/main.go | gofmt -l` printed nothing. No code was changed.
+- Why: a tool's output has to be explained before acting on it; "fixing" every file would have produced a huge diff for no reason.
