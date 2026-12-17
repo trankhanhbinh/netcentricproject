@@ -39,9 +39,9 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   | Success | the updated `Manga` |
 
 - Why the response carries the title: A's admin release handler (`internal/admin/handler.go`) reads the returned manga's ID, title and total chapters for the UDP `new_chapter` broadcast and its HTTP reply.
-- Consistency with existing code: A's `StaticCatalog.UpdateChapters` already applies the same rule (`total <= current` → `ErrInvalidChapters`), and the admin handler maps `ErrInvalidChapters` to HTTP 400, which matches `InvalidArgument` → 400 in §1.4. A's HTTP body field `chapter` (§4.2) is the new absolute total and corresponds to the RPC's `total_chapters`.
+- The adapter maps gRPC `InvalidArgument` to `ErrInvalidChapters`, and the admin handler maps that sentinel to HTTP 400, matching §1.4. A's HTTP body field `chapter` (§4.2) is the new absolute total and corresponds to the RPC's `total_chapters`.
 - Consistency notes for A's adapter: A's handler pre-validates `chapter >= 1` before calling the catalog, and A's code uses Go `int` while the RPC uses `int32` (see O-12).
-- Requires Person A review before integration.
+- Person A approved the adapter integration on 2026-12-17; the `int` to `int32` range check is recorded under O-12.
 
 ### 1.2.1 Manga message and Catalog RPC contract — B
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
@@ -79,9 +79,9 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   - `admin.ChapterUpdater`: `UpdateChapters(ctx, id, total int) (library.Manga, error)`.
   - Sentinel errors in package `library`: `ErrMangaNotFound`, `ErrCatalogUnavailable`, `ErrInvalidChapters`. The comments in `internal/library/catalog.go` say NotFound → `ErrMangaNotFound`, Unavailable/DeadlineExceeded → `ErrCatalogUnavailable`, and `InvalidArgument` from a release → `ErrInvalidChapters`.
 - Carried over from the earlier proposal (not restated in the decision): one connection is created in `cmd/backend` and injected where needed. The 2 s deadline is applied per call inside `catalogclient` with `context.WithTimeout`, because A's handlers pass the HTTP request context with no deadline of their own.
-- `StaticCatalog` (`internal/library/static_catalog.go`) is a temporary stand-in marked `TODO(A)` for removal once A's adapters exist.
-- Not decided: the names and shape of `catalogclient`'s typed errors and the package where A's adapters live (see O-01).
-- Requires Person A review before integration.
+- The adapters live in `internal/catalogadapter`; they translate B's typed catalog errors into A's library sentinels, including `ErrChapterCountOutOfRange`. The former in-memory `StaticCatalog` has been removed.
+- **Decision (Person A, 2026-12-17):** the adapter rejects an `int` chapter count outside the non-negative `int32` range before calling gRPC; overflow is never truncated.
+- Person A approved this adapter boundary on 2026-12-17.
 
 ### 1.4 gRPC status → HTTP status mapping — A+B
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
@@ -96,8 +96,8 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
 
 - The HTTP body follows §3.1.
 - Consistency with existing code: `library.catalogError` and the admin release handler already produce 404, 503, 500 and (admin only) 400 for the corresponding sentinel errors.
-- **[Changed in Phase 1]** The earlier proposal of "one shared helper" is no longer defined. With the new ownership there are two places that map errors: B's Manga handlers map `catalogclient` typed errors to HTTP using this table; A's handlers keep mapping A's sentinel errors, after A's adapter has translated the typed errors. Both must follow this table (see O-13).
-- Requires Person A review before integration.
+- **[Changed in Phase 1]** The earlier proposal of "one shared helper" is no longer defined. With the new ownership there are two places that map errors: B's Manga handlers map `catalogclient` typed errors to HTTP using this table; A's handlers keep mapping A's sentinel errors, after A's adapter has translated the typed errors. Both follow this table; this integration resolved O-13.
+- Person A approved the adapter's error mapping on 2026-12-17.
 
 ### 1.5 Library list needs titles — A+B
 - `user_library` stores only `manga_id`. My Library needs title and total chapters.
@@ -187,8 +187,8 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
 - Decision: Not decided in Phase 1 (A-owned; implemented in PR #4).
 
 ### 3.4 Health — A
-- `GET /api/health` → `200 {"status":"ok","catalog":"up"|"down"}` (catalog checked with a short-deadline gRPC call). Backend itself always 200 if it can answer.
-- Decision: Not decided in Phase 1. Note: the current handler in `cmd/backend/main.go` returns only `{"status":"ok"}`; the `catalog` field is not implemented yet (see O-09).
+- `GET /api/health` → `200 {"status":"ok","catalog":"up"|"down"}`. The backend checks the catalog with `SearchManga("", 1)` and a 2-second deadline. Backend health remains 200 when Gin can answer, even when the catalog is down.
+- **Decision (Person A, 2026-12-17):** implemented in `cmd/backend/health.go`; the catalog field reports the result of the bounded gRPC check.
 
 ### 3.5 Manga catalog HTTP API — B
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
@@ -258,12 +258,10 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 
 ### 6.1 Who receives a broadcast
 - Option (a): every subscriber. Option (b): only subscribers whose library contains that manga.
-- Proposed: **(a)** for the core demo (spec says "broadcast to subscribers"); (b) is an easy extension to mention in the report.
-- Decision: Not decided in Phase 1 (A-owned).
+- Implemented: **(a)**; the UDP server broadcasts to all current subscribers.
 
 ### 6.2 Stale addresses
-- Proposed: subscription expires after 10 min without a re-subscribe; TUI re-sends subscribe every 60 s while logged in (also re-registers after a server restart). Send errors are logged and ignored.
-- Decision: Not decided in Phase 1 (A-owned).
+- Subscription expires after 10 min without a re-subscribe. The TUI re-sends subscribe every 5 min while logged in, which also re-registers after a server restart. UDP delivery and acknowledgements remain best effort.
 
 ---
 
@@ -277,8 +275,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
   - Person A's screens integrate into Person B's shared application. A does **not** create an independent TUI application.
 - "Add to Library" is an action on B's Manga Details screen that calls A's endpoint (§7.5).
 - **[Changed in Phase 1]** Connection Status moved from A (earlier proposal in §7.4) to B. Help is now explicitly B's. The ownership matches the screen split in the project division document (`mangahub.md`) and the screen list in A's `CLAUDE.md`.
-- Page names in `tview.Pages`: `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`, and `help`. Person A's four pages remain to be registered and reviewed before merge.
-- Requires Person A review before integration.
+- Page names in `tview.Pages`: `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`, and `help`. All nine pages are registered by `cmd/tui`; Person A reviewed the four A-owned pages during staged integration on 2026-12-17.
 
 ### 7.2 Shared App state
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** Person B owns the shared `App` structure. It manages:
@@ -289,7 +286,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
   - `ConnectionStatus` — the HTTP, TCP, UDP, gRPC and WebSocket connection states;
   - `Navigate()` — screen navigation;
   - `Notify()` — application-wide notification mechanism.
-- Shell API: `NewApp(Config)`, `Register(Page, tview.Primitive)`, `Navigate(Page)`, `SetCurrentUser(username, token)`, `CurrentUsername()`, `APIClientSnapshot()`, `Notify(string)`, and `QueueUpdateDraw(func())`. `Config` carries the backend URL and TCP/UDP client addresses; the WebSocket URL defaults from the backend URL. Page constants are `PageLogin`, `PageBrowser`, `PageDetails`, `PageLibrary`, `PageUpdateChapter`, `PageDiscussion`, `PageNotifications`, `PageStatus`, and `PageHelp`.
+- Shell API: `NewApp(Config)`, `Register(Page, tview.Primitive)`, `Navigate(Page)`, `SetFocus(tview.Primitive)`, `SetCurrentUser(username, token)`, `ClearCurrentUser()`, `CurrentUsername()`, `APIClientSnapshot()`, `Notify(string)`, `QueueUpdateDraw(func())`, `ConnectWS(token)`, and `DisconnectWS()`. `Config` carries the backend URL and TCP/UDP client addresses; the WebSocket URL defaults from the backend URL. Page constants are `PageLogin`, `PageBrowser`, `PageDetails`, `PageLibrary`, `PageUpdateChapter`, `PageDiscussion`, `PageNotifications`, `PageStatus`, and `PageHelp`.
 - Person A registers its screens in the shared application:
   ```go
   app.Register(tui.PageLogin, loginPrimitive)
@@ -300,22 +297,24 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
   A never creates a second `tview.Application`.
 - After login, A calls `app.SetCurrentUser(username, token)`, starts its TCP and UDP clients, and may call `app.ConnectWS(token)`. Use `APIClientSnapshot()` for each HTTP operation; it returns a copy with the current JWT and TCP session ID, avoiding concurrent reads while login/logout updates shared credentials.
 - `ConnectionStatus.SetTCP(connected, sessionID)` stores the TCP state and the session ID in the shared HTTP client, so progress PUTs include `X-Session-ID` and the server can avoid echoing the update to that same TCP session. `SetUDP(subscribed)` stores the UDP state. A's client callbacks run on network goroutines; widget changes from them must go through `app.QueueUpdateDraw(...)`.
-- `APIClient` is the existing `apiclient.Client`. It already holds the JWT (`Token`) and the TCP session id (`SessionID`, sent as `X-Session-ID`), so the earlier proposal to add separate `Token` and `TCPSessionID` fields to `App` is dropped. `apiclient.Client` has no locking (see O-10).
+- `APIClient` is the existing `apiclient.Client`. It already holds the JWT (`Token`) and the TCP session id (`SessionID`, sent as `X-Session-ID`), so the earlier proposal to add separate `Token` and `TCPSessionID` fields to `App` is dropped. `apiclient.Client` has no locking; use `APIClientSnapshot()` for concurrent HTTP operations.
 - `gRPC` in `ConnectionStatus`: the TUI never calls the Catalog Service directly (spec §2). That state can therefore only reflect what the backend reports (see O-09).
 - **[Changed in Phase 1]** The earlier proposal listed `*tview.Application`, `Token`, `Username`, `TCPSessionID` and the constructor form `NewXxxPage(app *App) tview.Primitive`; these are replaced by the decision above.
-- Person A must review the shared shell and its API before merging the four A-owned screens.
+- Person A reviewed and approved the shared-shell integration and the four A-owned screens during staged implementation on 2026-12-17.
 
 ### 7.3 Background network goroutines → screens
-- Proposed: A writes the clients inside `internal/tcpsync` and `internal/udpnotify` (sharing message structs with the server side), started after login. They take callbacks (`OnProgress(event)`, `OnNewChapter(event)`) supplied by the screens; callbacks always wrap widget changes in `app.QueueUpdateDraw`.
-- The shell exposes setters for TCP connected/session ID and UDP subscribed state, and B reports WebSocket state. A's TCP/UDP clients must call those setters on connection, acknowledgement, and disconnect events (see O-09).
-- Decision: Not decided in Phase 1. The code of A's clients is consistent with the callback model.
+- Implemented in `cmd/tui/network.go`: after login, the session manager starts the TCP and UDP clients and calls `app.ConnectWS(token)`. It cancels and closes these clients on logout and application exit; UDP unsubscribe is best effort.
+- TCP authentication returns the session ID through `ConnectionStatus.SetTCP`; that setter also updates the HTTP client's `SessionID`, which is sent as `X-Session-ID`. TCP progress events update the library only when their version is newer.
+- The UDP client uses one socket to subscribe and receive alerts, reports subscribed state on acknowledgement, and re-subscribes every five minutes (the server subscription TTL is ten minutes). New-chapter messages are shown on the Notifications screen. UDP delivery remains best effort.
+- TCP/UDP status setters refresh Connection Status. Every screen widget updated from a network callback is changed through `app.QueueUpdateDraw(...)`.
 
 ### 7.4 Connection Status / Help screen (required by spec)
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** Person B owns both the Connection Status screen and the Help screen (§7.1).
 - Connection Status displays HTTP reachability, the backend-reported catalog state, TCP connected/session ID, UDP subscription, WebSocket state, logged-in username, configured addresses, and key shortcuts. A's TCP/UDP screens report client state through `ConnectionStatus.SetTCP` and `SetUDP`; their message callbacks must use `app.QueueUpdateDraw` for widget updates.
-- The backend currently returns only `{"status":"ok"}` from `/api/health`; until it also reports `catalog`, the TUI displays `not reported`. O-09 remains open for that field and A's TCP/UDP state reporting.
+- `/api/health` now reports `catalog: up|down`; the status screen displays that result. `SetTCP` and `SetUDP` already trigger a status refresh, so no additional `SetSessionID` or redraw method is needed.
+- The shell routes F9 to Login. Browser, Details, and Discussion use Tab/Shift+Tab to move focus; Escape is handled by the active screen rather than globally by the shell.
 - **[Changed in Phase 1]** The earlier proposal named A as owner.
-- Person A must review the shared status and help screens before they are merged with A-owned screens.
+- Person A reviewed and approved the shared status/help integration on 2026-12-17.
 
 ### 7.5 `internal/apiclient`
 - "Add to Library" lives on B's Details screen but calls A's endpoint.
@@ -389,17 +388,19 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 
 | ID | Issue | Section | Who |
 |---|---|---|---|
-| O-01 | Names and shape of `catalogclient`'s typed errors, and the package where A's two adapters live. | §1.3 | A+B |
 | O-02 | Whether A's endpoints and `RequireAuth` (also used for `/ws` 401) adopt stable error codes; they currently return human-readable messages. Manga endpoint codes are decided in §3.5. | §3.1, §2.2, §3.5 | A+B |
 | O-07 | Behaviour when `REDIS_ADDR` is set but Redis is unreachable (F07 only). `.env.example` shows a non-empty `REDIS_ADDR`. | §8.2 | A+B |
 | O-08 | `internal/config` lacks `CATALOG_DB` and `REDIS_ADDR`. A owns the package; who edits it is not decided. | §8.2 | A |
-| O-09 | A's TCP and UDP clients still need to report connected/subscribed state through the shell setters; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. | §7.2–7.4, §3.4 | A+B |
-| O-10 | Person A must integrate and review its four screens in the shared shell; API calls must use `APIClientSnapshot()` because `apiclient.Client` itself has no locking. | §7 | A+B |
-| O-12 | A's release body field `chapter` is a Go `int`; the RPC field is `int32`. The adapter must not silently truncate a larger value. A's handler also rejects `chapter < 1` before the RPC is called. | §1.2, §4.2 | A |
-| O-13 | Two error-mapping sites exist (B's Manga handlers and A's handlers) now that the shared helper is no longer defined. | §1.4 | A+B |
 | O-15 | `GET /api/library` calls the catalog once per row, sequentially, with a 2 s deadline each. The worst case is longer than `apiclient`'s 5 s HTTP timeout. | §1.5 | A |
 | O-17 | Manga `limit` parsing: negative, non-integer, or int64-overflow values return `400 invalid_limit`; blank/zero defaults to 20; values above 100 are capped; search remains ASCII case-insensitive substring matching. | §3.5 | A |
 | O-20 | Manga search and detail endpoints are public and do not require JWT authentication. | §3.5 | A |
+
+Resolved during integration:
+- **O-01:** A's adapters are in `internal/catalogadapter`; they map catalog typed errors to the existing `library` sentinels.
+- **O-09:** TCP/UDP status reporting and backend catalog health reporting are implemented.
+- **O-10:** the four A-owned screens are registered in the shared shell, and their HTTP calls use `APIClientSnapshot()`.
+- **O-12:** the adapter validates the chapter count before converting `int` to `int32`.
+- **O-13:** both HTTP mapping sites preserve the contract's status mapping through the adapter's sentinel translations.
 
 ---
 
@@ -429,6 +430,9 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | 2.4 | WebSocket room, message, validation, and slow-client behavior unspecified (O-11) | Added authenticated WebSocket message contract, validation limits, error codes, keepalive, and in-memory room behavior |
 | 8.1, 10 | Person A authorized Manga wiring only; `/ws` wiring open under O-14 | Person A authorized all TODO(B) wiring; `/ws` route and Hub lifecycle implemented; O-11 and O-14 closed |
 | 7.2, 7.4, 10 | TUI shell registration/state API unspecified under O-10; TCP/UDP status ownership unresolved under O-09 | Recorded shell API and Person A integration/review steps; O-10 narrowed to A screen integration and O-09 retained for backend catalog health and A client reporting |
+| 1.3, 1.2, 10 | Adapter package unresolved; `int` to `int32` overflow risk remained under O-01/O-12 | Added `internal/catalogadapter`, mapped catalog errors to A's sentinels, and rejected out-of-range chapter totals; O-01 and O-12 resolved |
+| 3.4, 7.2–7.4, 10 | `/api/health` omitted catalog state; A screens and TCP/UDP callbacks were not integrated under O-09/O-10 | Added a 2-second catalog check, all four A screens, TCP/UDP/WS lifecycle, and status reporting; O-09/O-10 resolved |
+| 7.2, 7.4 | Shared shell had no F9 Login shortcut or local focus navigation | Added F9 routing and screen-local Tab/Shift+Tab focus behavior; reviewed by Person A |
 
 ---
 
@@ -459,3 +463,7 @@ Technical basis: Person B's Phase 1 brief recorded the decisions without a separ
 | 2026-12-17 | 8.1, 10 (O-14) | Person B wires the `/ws` route at TODO(B) and runs the Hub with the backend signal context; no TODO(A) adapters are changed | A | Uses the existing authentication and process shutdown lifecycle while respecting package ownership | `DECIDED_BY_PERSON_A` | Approved |
 | 2026-12-17 | 7.2 (O-10) | Shared shell exposes `Register`, `Navigate`, `SetCurrentUser`, `CurrentUsername`, `APIClientSnapshot`, `Notify`, `QueueUpdateDraw`, `ConnectWS`, and TCP/UDP status setters; TCP session ID is copied to HTTP client state | B | One tview application owns navigation; snapshots prevent credential races in the unlocked HTTP client; sending `X-Session-ID` lets the server suppress an echo to the originating TCP session | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
 | 2026-12-17 | 7.4 (O-09) | B owns Connection Status and Help; A reports TCP session and UDP subscription through `SetTCP`/`SetUDP`; catalog state is shown only when `/api/health` reports it | B, A | Keeps protocol state in one shared screen without claiming unavailable health information | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
+| 2026-12-17 | 1.3, 1.2 (O-01/O-12) | A's gRPC adapters live in `internal/catalogadapter`, translate typed catalog errors, and reject totals outside the non-negative `int32` range | A | Keeps `catalogclient` independent of A's packages and prevents silent numeric truncation | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
+| 2026-12-17 | 3.4, 7.4 (O-09) | `/api/health` calls `SearchManga("", 1)` with a 2-second deadline and returns HTTP 200 with `catalog: up|down` | A | Separates backend liveness from catalog availability while bounding the health request | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
+| 2026-12-17 | 7.2–7.4 (O-09/O-10) | Register A's four screens in B's shell; after login start TCP/UDP and WS, report TCP session/UDP subscription, and close clients on logout/exit | A | Reuses one shared app and token, preserves TCP session echo suppression, and makes lifecycle cleanup explicit | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
+| 2026-12-17 | 7.2, 7.4 | Route F9 to Login; keep Escape screen-local and support Tab/Shift+Tab focus navigation in shared screens | A+B | Supports the registered Login page without breaking individual screen interactions | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
