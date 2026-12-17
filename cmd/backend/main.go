@@ -1,5 +1,5 @@
-// Command backend runs the MangaHub Gin server, the TCP progress-sync
-// listener and the UDP new-chapter notifier in one process.
+// Command backend runs the MangaHub Gin server, TCP progress-sync listener,
+// UDP notifier and WebSocket discussion hub in one process.
 package main
 
 import (
@@ -23,6 +23,7 @@ import (
 	"mangahub/internal/store"
 	"mangahub/internal/tcpsync"
 	"mangahub/internal/udpnotify"
+	"mangahub/internal/ws"
 )
 
 const tokenTTL = 24 * time.Hour
@@ -92,7 +93,12 @@ func main() {
 	}
 	mangaHandler.Routes(api)
 
-	// TODO(B): register the /ws route.
+	wsHub := ws.NewHub()
+	wsHandler, err := ws.NewHandler(wsHub)
+	if err != nil {
+		log.Fatalf("websocket handler: %v", err)
+	}
+	wsHandler.Routes(router, auth.RequireAuth(tokens))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -103,6 +109,7 @@ func main() {
 	// ctx is cancelled on Ctrl+C, which triggers a graceful shutdown below.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	go wsHub.Run(ctx)
 
 	// Listen before starting goroutines, so a busy port fails at startup.
 	tcpLn, err := net.Listen("tcp", cfg.TCPAddr)
