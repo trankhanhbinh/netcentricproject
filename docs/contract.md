@@ -181,12 +181,14 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
 ### 3.5 Manga catalog HTTP API — B
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
 - `GET /api/manga?q=one&limit=20` returns `200` with `{"items":[Manga...],"count":1}`. Each item uses the `Manga` JSON fields `id`, `title`, `author`, `genres` (array of strings), `status` (one of `UNSPECIFIED`, `ONGOING`, `COMPLETED`, `HIATUS`, `CANCELLED`; without the `MANGA_STATUS_` prefix), `total_chapters`, and `description`.
-- `q` is optional and follows the Catalog search semantics in §1.2.1. `limit` is optional; default 20, maximum 100.
+- `q` is optional and follows the Catalog search semantics in §1.2.1. Search is an ASCII case-insensitive substring match.
+- `limit` is optional; omitted, blank, or `0` uses the default 20. Values above 100 are capped at 100. A negative, non-integer, or int64-overflow value returns `400`.
 - Empty search results return `200 {"items":[],"count":0}`. `count` is the number of items returned after applying the limit.
 - `GET /api/manga/:id` returns `200` with one `Manga` object using the same fields.
-- Malformed ID → `400`; valid-format ID not found → `404`; Catalog unavailable → `503`; RPC deadline exceeded → `503`; other internal errors → `500`.
-- Error bodies use the shape in §3.1. The exact error-code vocabulary remains open under O-02.
-- Requires Person A review before integration only if the shared backend wiring in §8.1 is changed.
+- **Decision (Person A, 2026-12-17) — `DECIDED_BY_PERSON_A`:** Both Manga GET routes are public and do not require a JWT.
+- Malformed ID → `400 {"error":"invalid_manga_id"}`; invalid limit → `400 {"error":"invalid_limit"}`; gRPC `InvalidArgument` → `400 {"error":"invalid_request"}`; valid-format ID not found → `404 {"error":"manga_not_found"}`; Catalog unavailable → `503 {"error":"catalog_unavailable"}`; RPC deadline exceeded → `503 {"error":"catalog_timeout"}`; other internal errors → `500 {"error":"internal_error"}`.
+- Error bodies use the shape in §3.1. These codes apply only to the Manga endpoints; A-owned endpoints and `RequireAuth` remain open under O-02.
+- ID validation happens in the HTTP handler before making a gRPC call. The gRPC server continues to validate independently.
 
 
 ---
@@ -307,7 +309,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 
 ### 8.1 `cmd/backend/main.go`
 - Proposed owner: A. Creates DB, catalog client, Gin router; calls the route-registration method of each package (`auth`, `library`, `admin` = A; `manga`, `ws` = B); starts TCP and UDP listeners; graceful shutdown on Ctrl+C. (In the current code the method is named `Routes(rg)`.)
-- Decision: Not decided in Phase 1. `main.go` marks the B part with `TODO(B)` and the catalog adapter with `TODO(A)` (see O-14).
+- **Decision (Person A, 2026-12-17) — `DECIDED_BY_PERSON_A`:** Person B may modify only the `TODO(B)` area to create the catalog client and register Manga routes. The `/ws` route remains open under O-14. Do not change the `TODO(A)` adapters.
 - The Catalog Service is a separate process: its entry point `cmd/catalog` belongs to B (§1.3).
 
 ### 8.2 Environment variables (one `internal/config` package, owner: A)
@@ -369,7 +371,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | ID | Issue | Section | Who |
 |---|---|---|---|
 | O-01 | Names and shape of `catalogclient`'s typed errors, and the package where A's two adapters live. | §1.3 | A+B |
-| O-02 | The list of `error_code` values for the Manga endpoints. Whether A's endpoints and `RequireAuth` (also used for `/ws` 401) adopt codes; they currently return human-readable messages. | §3.1, §2.2 | A+B |
+| O-02 | Whether A's endpoints and `RequireAuth` (also used for `/ws` 401) adopt stable error codes; they currently return human-readable messages. Manga endpoint codes are decided in §3.5. | §3.1, §2.2, §3.5 | A+B |
 | O-07 | Behaviour when `REDIS_ADDR` is set but Redis is unreachable (F07 only). `.env.example` shows a non-empty `REDIS_ADDR`. | §8.2 | A+B |
 | O-08 | `internal/config` lacks `CATALOG_DB` and `REDIS_ADDR`. A owns the package; who edits it is not decided. | §8.2 | A |
 | O-09 | Sources for `ConnectionStatus`: A's TCP and UDP clients expose no state; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. Who writes each state is not decided. | §7.2–7.4, §3.4 | A+B |
@@ -377,8 +379,10 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | O-11 | There is no WebSocket message contract. Missing: JSON schema (spec example has `type`, `room`, `text`), room naming rules, who may join which room, sender identity field, size limits, error messages and the slow-client policy. | new section | B |
 | O-12 | A's release body field `chapter` is a Go `int`; the RPC field is `int32`. The adapter must not silently truncate a larger value. A's handler also rejects `chapter < 1` before the RPC is called. | §1.2, §4.2 | A |
 | O-13 | Two error-mapping sites exist (B's Manga handlers and A's handlers) now that the shared helper is no longer defined. | §1.4 | A+B |
-| O-14 | Who wires `catalogclient`, the Manga routes and `/ws` into `cmd/backend/main.go`, which A owns by proposal. | §8.1 | A+B |
+| O-14 | Who wires the `/ws` route into `cmd/backend/main.go`. Person A authorized Person B to wire the catalog client and Manga routes at TODO(B) in §8.1. | §8.1 | A+B |
 | O-15 | `GET /api/library` calls the catalog once per row, sequentially, with a 2 s deadline each. The worst case is longer than `apiclient`'s 5 s HTTP timeout. | §1.5 | A |
+| O-17 | Manga `limit` parsing: negative, non-integer, or int64-overflow values return `400 invalid_limit`; blank/zero defaults to 20; values above 100 are capped; search remains ASCII case-insensitive substring matching. | §3.5 | A |
+| O-20 | Manga search and detail endpoints are public and do not require JWT authentication. | §3.5 | A |
 
 ---
 
@@ -402,6 +406,9 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | 8.2 | Catalog listen address unspecified | Added `CATALOG_LISTEN_ADDR=:9092`, distinct from backend dial target `CATALOG_ADDR` |
 | 9, Decision log | Protobuf tool versions and installation method undecided | Recorded O-16: minimum Go 1.25.0, `protoc` 36.2, `protoc-gen-go` 1.36.12 and `protoc-gen-go-grpc` 1.6.2; runtime dependency versions deferred to M1 |
 | 10, 11 | — | Added (Open issues, Change record) |
+| 3.5 | Error vocabulary, `limit` edge cases, and Manga route authentication open | Public Manga routes; stable endpoint-specific error codes; negative/non-integer/overflow limits return 400, zero defaults, values over 100 cap; ASCII case-insensitive substring search |
+| 8.1, 10 | Ownership of all TODO(B) wiring open under O-14 | Person A authorized Manga wiring only; `/ws` remains open |
+| 10 | — | Added O-17 (limit/search behavior) and O-20 (public Manga routes); narrowed O-02 to A-owned errors and `RequireAuth` |
 
 ---
 
@@ -424,3 +431,7 @@ Technical basis: Person B's Phase 1 brief recorded the decisions without a separ
 | 2026-12-17 | 7.2 | B owns shared `App`: `Pages`, `CurrentUser`, `APIClient`, `WSClient`, `ConnectionStatus`, `Navigate()`, `Notify()`; exact fields and signatures not fixed | B | Screens from both owners share one session and one set of connection states | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
 | 2026-12-17 | 8.2 | Env defaults as in §8.2; `CATALOG_DB` = `data/catalog.db`; `REDIS_ADDR` empty and optional; `JWT_SECRET` required; backend and catalog databases stay separate | A (config), B | Matches `config.go` defaults; spec §5 data ownership; spec F07 makes Redis optional | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
 | 2026-12-17 | 9 (O-16) | Minimum Go 1.25.0; local Go 1.27.2 does not change the minimum; pin `protoc` 36.2, `protoc-gen-go` 1.36.12 and `protoc-gen-go-grpc` 1.6.2; no `@latest`; runtime dependencies deferred to M1 | B | Establishes reproducible Protobuf code generation while preserving the minimum Go version | `DECIDED_BY_PERSON_B` | Documentation fix only; no A code affected |
+| 2026-12-17 | 3.5 (O-02) | Manga HTTP errors use `invalid_manga_id`, `invalid_limit`, `invalid_request`, `manga_not_found`, `catalog_unavailable`, `catalog_timeout`, and `internal_error`; these codes do not apply to A-owned endpoints or `RequireAuth` | A | Stable codes let Manga API clients distinguish input, not-found, connectivity, timeout, and internal failures without parsing server details | `DECIDED_BY_PERSON_A` | Approved for Manga endpoints only |
+| 2026-12-17 | 3.5 (O-17) | Negative, non-integer, and int64-overflow limits return 400; blank/zero defaults to 20; values above 100 are capped; search remains ASCII case-insensitive substring matching | A | Reject malformed input at the HTTP boundary while retaining the current SQLite search semantics | `DECIDED_BY_PERSON_A` | Approved |
+| 2026-12-17 | 3.5 (O-20) | `GET /api/manga` and `GET /api/manga/:id` are public and do not require a JWT | A | Catalog metadata contains no user-specific data and public reads make F02 independently testable | `DECIDED_BY_PERSON_A` | Approved |
+| 2026-12-17 | 8.1 (O-14) | Person B may wire `catalogclient` and Manga routes only at TODO(B); `/ws` wiring remains open and TODO(A) adapters are out of scope | A | Keeps the integration change within the explicitly approved boundary | `DECIDED_BY_PERSON_A` | Approved |
