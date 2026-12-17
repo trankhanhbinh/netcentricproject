@@ -16,8 +16,10 @@ import (
 
 	"mangahub/internal/admin"
 	"mangahub/internal/auth"
+	"mangahub/internal/catalogadapter"
 	"mangahub/internal/catalogclient"
 	"mangahub/internal/config"
+	"mangahub/internal/health"
 	"mangahub/internal/library"
 	"mangahub/internal/manga"
 	"mangahub/internal/store"
@@ -47,19 +49,34 @@ func main() {
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
 
+	// One gRPC connection to the catalog for the whole process (contract
+	// §1.3). grpc.NewClient connects lazily, so the backend still starts when
+	// the catalog is down: requests that need it get 503 and /api/health
+	// reports "catalog":"down" until it comes back. B's manga handler and
+	// A's library/admin/health handlers all share this one client.
+	catalogClient, err := catalogclient.New(cfg.CatalogAddr)
+	if err != nil {
+		log.Fatalf("catalog client: %v", err)
+	}
+	defer func() {
+		if err := catalogClient.Close(); err != nil {
+			log.Printf("close catalog client: %v", err)
+		}
+	}()
+	log.Printf("catalog gRPC target: %s", cfg.CatalogAddr)
+
+	// The adapter translates B's client types and errors into the ones the
+	// library, admin and health handlers use.
+	catalog := catalogadapter.New(catalogClient)
+
 	api := router.Group("/api")
-	api.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	health.Routes(api, catalog)
 
 	auth.NewHandler(users, tokens, cfg.AdminUsernames).Routes(api)
 
 	// The TCP hub is also the library's Notifier: after a successful
 	// progress PUT, the handler asks the hub to push the event.
 	hub := tcpsync.NewHub(tokens)
-
-	// TODO(A): swap StaticCatalog for an adapter over B's gRPC catalog client.
-	catalog := library.NewStaticCatalog()
 
 	// UDP: bind now so a busy port fails at startup. The same socket
 	// receives subscribes and sends the new_chapter broadcasts.
@@ -76,16 +93,6 @@ func main() {
 	protected := api.Group("", auth.RequireAuth(tokens))
 	library.NewHandler(library.New(db), catalog, hub).Routes(protected)
 	admin.NewHandler(catalog, notifier).Routes(protected)
-
-	catalogClient, err := catalogclient.New(cfg.CatalogAddr)
-	if err != nil {
-		log.Fatalf("catalog client: %v", err)
-	}
-	defer func() {
-		if err := catalogClient.Close(); err != nil {
-			log.Printf("close catalog client: %v", err)
-		}
-	}()
 
 	mangaHandler, err := manga.NewHandler(catalogClient)
 	if err != nil {
