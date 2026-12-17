@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
@@ -75,5 +76,41 @@ func TestConnectionStatusScreenReflectsSetters(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("status text %q does not contain %q", text, want)
 		}
+	}
+}
+
+func TestF9NavigatesToLoginAndEscapeIsScreenLocal(t *testing.T) {
+	server := httptest.NewServer(nil)
+	defer server.Close()
+
+	app, err := NewApp(Config{
+		BackendURL: server.URL,
+		TCPAddr:    "localhost:9090",
+		UDPAddr:    "localhost:9091",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Register(PageLogin, tview.NewBox()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Register(PageBrowser, tview.NewBox()); err != nil {
+		t.Fatal(err)
+	}
+	app.Navigate(PageBrowser)
+
+	if got := app.captureKey(tcell.NewEventKey(tcell.KeyF9, 0, tcell.ModNone)); got != nil {
+		t.Fatal("F9 should be consumed by the global shortcut")
+	}
+	if page, _ := app.Pages.GetFrontPage(); page != string(PageLogin) {
+		t.Fatalf("front page after F9 = %q, want %q", page, PageLogin)
+	}
+
+	event := tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone)
+	if got := app.captureKey(event); got != event {
+		t.Fatal("Escape should be handled by the active screen, not globally")
+	}
+	if page, _ := app.Pages.GetFrontPage(); page != string(PageLogin) {
+		t.Fatalf("front page after Escape = %q, want %q", page, PageLogin)
 	}
 }

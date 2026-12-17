@@ -14,6 +14,7 @@ import (
 
 type BrowserScreen struct {
 	app     *App
+	root    *tview.Flex
 	query   *tview.InputField
 	list    *tview.List
 	results []apiclient.Manga
@@ -26,6 +27,10 @@ func NewBrowserScreen(app *App, details *DetailsScreen) *BrowserScreen {
 		list:  tview.NewList().ShowSecondaryText(true),
 	}
 	screen.list.SetBorder(true).SetTitle("Manga Browser")
+	screen.root = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(screen.query, 1, 0, true).
+		AddItem(screen.list, 0, 1, false)
+	screen.root.SetInputCapture(screen.captureKey)
 	screen.query.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
 			screen.Search(screen.query.GetText())
@@ -37,15 +42,44 @@ func NewBrowserScreen(app *App, details *DetailsScreen) *BrowserScreen {
 		}
 		details.Load(screen.results[index].ID)
 		app.Navigate(PageDetails)
+		app.SetFocus(details.view)
 	})
 	screen.list.AddItem("Search the catalog", "Enter a title or author above", 0, nil)
 	return screen
 }
 
 func (s *BrowserScreen) Primitive() tview.Primitive {
-	return tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(s.query, 1, 0, true).
-		AddItem(s.list, 0, 1, false)
+	return s.root
+}
+
+func (s *BrowserScreen) captureKey(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyTab:
+		if s.query.HasFocus() {
+			s.app.SetFocus(s.list)
+		} else {
+			s.app.SetFocus(s.query)
+		}
+		return nil
+	case tcell.KeyBacktab:
+		if s.query.HasFocus() {
+			s.app.SetFocus(s.list)
+		} else {
+			s.app.SetFocus(s.query)
+		}
+		return nil
+	case tcell.KeyDown:
+		if s.query.HasFocus() {
+			s.app.SetFocus(s.list)
+			return nil
+		}
+	case tcell.KeyEscape:
+		if s.list.HasFocus() {
+			s.app.SetFocus(s.query)
+			return nil
+		}
+	}
+	return event
 }
 
 func (s *BrowserScreen) Search(query string) {

@@ -79,7 +79,7 @@ func NewApp(cfg Config) (*App, error) {
 		APIClient: apiclient.New(strings.TrimRight(cfg.BackendURL, "/")),
 		tviewApp:  tview.NewApplication(),
 		header:    tview.NewTextView().SetText("MangaHub"),
-		notice:    tview.NewTextView().SetText("F1 Help  F2 Browser  F3 Details  F4 Library  F5 Update  F6 Discussion  F7 Notifications  F8 Status  Ctrl+Q Quit"),
+		notice:    tview.NewTextView().SetText("F1 Help  F2 Browser  F3 Details  F4 Library  F5 Update  F6 Discussion  F7 Notifications  F8 Status  F9 Login  Ctrl+Q Quit"),
 		config:    cfg,
 	}
 	app.ConnectionStatus = newConnectionStatus(app)
@@ -88,7 +88,7 @@ func NewApp(cfg Config) (*App, error) {
 		AddItem(app.header, 1, 0, false).
 		AddItem(app.Pages, 0, 1, true).
 		AddItem(app.notice, 1, 0, false)
-	app.Pages.SetInputCapture(app.captureKey)
+	app.tviewApp.SetInputCapture(app.captureKey)
 	app.tviewApp.SetRoot(root, true)
 	return app, nil
 }
@@ -113,6 +113,12 @@ func (a *App) Navigate(page Page) {
 		return
 	}
 	a.Pages.SwitchToPage(string(page))
+}
+
+func (a *App) SetFocus(primitive tview.Primitive) {
+	if primitive != nil {
+		a.tviewApp.SetFocus(primitive)
+	}
 }
 
 func (a *App) SetCurrentUser(username, token string) {
@@ -333,11 +339,11 @@ func (a *App) captureKey(event *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyF8:
 		a.Navigate(PageStatus)
 		return nil
+	case tcell.KeyF9:
+		a.Navigate(PageLogin)
+		return nil
 	case tcell.KeyCtrlQ:
 		a.Stop()
-		return nil
-	case tcell.KeyEscape:
-		a.Navigate(PageBrowser)
 		return nil
 	default:
 		return event

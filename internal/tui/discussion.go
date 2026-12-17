@@ -11,38 +11,76 @@ import (
 )
 
 type DiscussionScreen struct {
-	app     *App
-	chat    *tview.TextView
-	room    *tview.InputField
-	message *tview.InputField
+	app        *App
+	root       *tview.Flex
+	chat       *tview.TextView
+	room       *tview.InputField
+	message    *tview.InputField
+	joinButton *tview.Button
+	sendButton *tview.Button
 }
 
 func NewDiscussionScreen(app *App) *DiscussionScreen {
 	screen := &DiscussionScreen{
-		app:     app,
-		chat:    tview.NewTextView().SetDynamicColors(false).SetWordWrap(true),
-		room:    tview.NewInputField().SetLabel("Room: ").SetText("general"),
-		message: tview.NewInputField().SetLabel("Message: "),
+		app:        app,
+		chat:       tview.NewTextView().SetDynamicColors(false).SetWordWrap(true),
+		room:       tview.NewInputField().SetLabel("Room: ").SetText("general"),
+		message:    tview.NewInputField().SetLabel("Message: "),
+		joinButton: tview.NewButton("Join Room"),
+		sendButton: tview.NewButton("Send"),
 	}
 	screen.chat.SetBorder(true).SetTitle("Discussion")
+	screen.joinButton.SetSelectedFunc(screen.join)
+	screen.sendButton.SetSelectedFunc(screen.send)
+	screen.room.SetDoneFunc(func(key tcell.Key) {
+		if key == tcell.KeyEnter {
+			screen.join()
+		}
+	})
 	screen.message.SetDoneFunc(func(key tcell.Key) {
 		if key == tcell.KeyEnter {
 			screen.send()
 		}
 	})
+	actions := tview.NewFlex().
+		AddItem(screen.joinButton, 0, 1, false).
+		AddItem(screen.sendButton, 0, 1, false)
+	screen.root = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(screen.room, 1, 0, true).
+		AddItem(screen.chat, 0, 1, false).
+		AddItem(screen.message, 1, 0, false).
+		AddItem(actions, 1, 0, false)
+	screen.root.SetInputCapture(screen.captureKey)
 	app.SetWSHandler(screen.handleEvent)
 	return screen
 }
 
 func (s *DiscussionScreen) Primitive() tview.Primitive {
-	form := tview.NewForm().
-		AddFormItem(s.room).
-		AddButton("Join Room", s.join).
-		AddFormItem(s.message).
-		AddButton("Send", s.send)
-	return tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(s.chat, 0, 1, false).
-		AddItem(form, 5, 0, true)
+	return s.root
+}
+
+func (s *DiscussionScreen) captureKey(event *tcell.EventKey) *tcell.EventKey {
+	if event.Key() != tcell.KeyTab && event.Key() != tcell.KeyBacktab {
+		return event
+	}
+	focusable := []tview.Primitive{s.room, s.chat, s.message, s.joinButton, s.sendButton}
+	current := -1
+	for index, primitive := range focusable {
+		if primitive.HasFocus() {
+			current = index
+			break
+		}
+	}
+	if current < 0 {
+		return event
+	}
+	direction := 1
+	if event.Key() == tcell.KeyBacktab {
+		direction = -1
+	}
+	next := (current + direction + len(focusable)) % len(focusable)
+	s.app.SetFocus(focusable[next])
+	return nil
 }
 
 func (s *DiscussionScreen) join() {

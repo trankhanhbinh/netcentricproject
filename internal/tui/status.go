@@ -105,7 +105,7 @@ func (a *App) refreshStatus() {
 		fmt.Sprintf("UDP notifications: %s (%s)", state(snapshot.UDP), a.config.UDPAddr),
 		fmt.Sprintf("WebSocket discussion: %s", state(snapshot.WebSocket)),
 		"",
-		"F1 Help  F2 Browser  F3 Details  F4 Library  F5 Update  F6 Discussion  F7 Notifications  Esc Browser",
+		"F1 Help  F2 Browser  F3 Details  F4 Library  F5 Update  F6 Discussion  F7 Notifications  F8 Status  F9 Login",
 	}
 	a.status.SetText(strings.Join(lines, "\n"))
 }

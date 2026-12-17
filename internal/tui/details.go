@@ -2,10 +2,13 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"mangahub/internal/apiclient"
@@ -13,6 +16,7 @@ import (
 
 type DetailsScreen struct {
 	app      *App
+	root     *tview.Flex
 	view     *tview.TextView
 	form     *tview.Form
 	selected apiclient.Manga
@@ -27,13 +31,32 @@ func NewDetailsScreen(app *App) *DetailsScreen {
 	screen.view.SetBorder(true).SetTitle("Manga Details")
 	screen.form.AddButton("Add to My Library", screen.addToLibrary)
 	screen.form.AddButton("Back to Browser", func() { app.Navigate(PageBrowser) })
+	screen.root = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(screen.view, 0, 1, true).
+		AddItem(screen.form, 3, 0, false)
+	screen.root.SetInputCapture(screen.captureKey)
 	return screen
 }
 
 func (s *DetailsScreen) Primitive() tview.Primitive {
-	return tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(s.view, 0, 1, false).
-		AddItem(s.form, 3, 0, true)
+	return s.root
+}
+
+func (s *DetailsScreen) captureKey(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyTab:
+		if s.view.HasFocus() {
+			s.app.SetFocus(s.form)
+			s.form.SetFocus(0)
+			return nil
+		}
+	case tcell.KeyBacktab:
+		if s.form.HasFocus() {
+			s.app.SetFocus(s.view)
+			return nil
+		}
+	}
+	return event
 }
 
 func (s *DetailsScreen) Load(id string) {
@@ -65,6 +88,11 @@ func (s *DetailsScreen) addToLibrary() {
 		defer cancel()
 		_, err := s.app.APIClientSnapshot().AddToLibrary(ctx, id, "")
 		if err != nil {
+			var apiErr *apiclient.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+				s.app.Notify("Log in first with F9 to add manga to your library.")
+				return
+			}
 			s.app.Notify("Add to library failed: " + err.Error())
 			return
 		}

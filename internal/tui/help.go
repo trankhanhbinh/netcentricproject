@@ -11,8 +11,8 @@ func NewHelpScreen() tview.Primitive {
 		"MangaHub\n\n" +
 			"F1 Help   F2 Browser   F3 Details   F4 My Library\n" +
 			"F5 Update Chapter   F6 Discussion   F7 Notifications   F8 Connection Status\n" +
-			"Esc returns to Browser. Ctrl+Q exits.\n\n" +
-			"Login, Library, Update Chapter, and Notifications are registered by Person A's screens.",
+			"F9 Login   Tab/Shift+Tab moves focus. Ctrl+Q exits.\n\n" +
+			"Register or log in before using My Library, Update Chapter, or discussion.",
 	)
 	return view
 }
