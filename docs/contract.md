@@ -79,8 +79,8 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   - `admin.ChapterUpdater`: `UpdateChapters(ctx, id, total int) (library.Manga, error)`.
   - Sentinel errors in package `library`: `ErrMangaNotFound`, `ErrCatalogUnavailable`, `ErrInvalidChapters`. The comments in `internal/library/catalog.go` say NotFound → `ErrMangaNotFound`, Unavailable/DeadlineExceeded → `ErrCatalogUnavailable`, and `InvalidArgument` from a release → `ErrInvalidChapters`.
 - Carried over from the earlier proposal (not restated in the decision): one connection is created in `cmd/backend` and injected where needed. The 2 s deadline is applied per call inside `catalogclient` with `context.WithTimeout`, because A's handlers pass the HTTP request context with no deadline of their own.
-- The adapters live in `internal/catalogadapter`; they translate B's typed catalog errors into A's library sentinels, including `ErrChapterCountOutOfRange`. The former in-memory `StaticCatalog` has been removed.
-- **Decision (Person A, 2026-12-17):** the adapter rejects an `int` chapter count outside the non-negative `int32` range before calling gRPC; overflow is never truncated.
+- The adapters live in `internal/catalogadapter`; they translate B's typed catalog errors into A's library sentinels. `StaticCatalog` remains a test fixture; `cmd/backend` uses the gRPC adapter.
+- **Decision (Person A, 2026-12-17):** the adapter rejects an `int` chapter count outside the non-negative `int32` range before calling gRPC; overflow is never truncated and maps to `ErrInvalidChapters`.
 - Person A approved this adapter boundary on 2026-12-17.
 
 ### 1.4 gRPC status → HTTP status mapping — A+B
@@ -187,8 +187,8 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
 - Decision: Not decided in Phase 1 (A-owned; implemented in PR #4).
 
 ### 3.4 Health — A
-- `GET /api/health` → `200 {"status":"ok","catalog":"up"|"down"}`. The backend checks the catalog with `SearchManga("", 1)` and a 2-second deadline. Backend health remains 200 when Gin can answer, even when the catalog is down.
-- **Decision (Person A, 2026-12-17):** implemented in `cmd/backend/health.go`; the catalog field reports the result of the bounded gRPC check.
+- `GET /api/health` → `200 {"status":"ok","catalog":"up"|"down"}`. The health handler calls the adapter's `Ping`, which checks the catalog with `SearchManga("", 1)` under a 1-second deadline. Backend health remains 200 when Gin can answer, even when the catalog is down.
+- **Decision (Person A, 2026-12-17):** implemented by `internal/health/handler.go`; the catalog field reports the result of the bounded gRPC check.
 
 ### 3.5 Manga catalog HTTP API — B
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
@@ -399,7 +399,7 @@ Resolved during integration:
 - **O-01:** A's adapters are in `internal/catalogadapter`; they map catalog typed errors to the existing `library` sentinels.
 - **O-09:** TCP/UDP status reporting and backend catalog health reporting are implemented.
 - **O-10:** the four A-owned screens are registered in the shared shell, and their HTTP calls use `APIClientSnapshot()`.
-- **O-12:** the adapter validates the chapter count before converting `int` to `int32`.
+- **O-12:** the adapter validates the chapter count before converting `int` to `int32` and maps invalid values to HTTP 400.
 - **O-13:** both HTTP mapping sites preserve the contract's status mapping through the adapter's sentinel translations.
 
 ---
@@ -431,7 +431,7 @@ Resolved during integration:
 | 8.1, 10 | Person A authorized Manga wiring only; `/ws` wiring open under O-14 | Person A authorized all TODO(B) wiring; `/ws` route and Hub lifecycle implemented; O-11 and O-14 closed |
 | 7.2, 7.4, 10 | TUI shell registration/state API unspecified under O-10; TCP/UDP status ownership unresolved under O-09 | Recorded shell API and Person A integration/review steps; O-10 narrowed to A screen integration and O-09 retained for backend catalog health and A client reporting |
 | 1.3, 1.2, 10 | Adapter package unresolved; `int` to `int32` overflow risk remained under O-01/O-12 | Added `internal/catalogadapter`, mapped catalog errors to A's sentinels, and rejected out-of-range chapter totals; O-01 and O-12 resolved |
-| 3.4, 7.2–7.4, 10 | `/api/health` omitted catalog state; A screens and TCP/UDP callbacks were not integrated under O-09/O-10 | Added a 2-second catalog check, all four A screens, TCP/UDP/WS lifecycle, and status reporting; O-09/O-10 resolved |
+| 3.4, 7.2–7.4, 10 | `/api/health` omitted catalog state; A screens and TCP/UDP callbacks were not integrated under O-09/O-10 | Added a 1-second catalog check, all four A screens, TCP/UDP/WS lifecycle, and status reporting; O-09/O-10 resolved |
 | 7.2, 7.4 | Shared shell had no F9 Login shortcut or local focus navigation | Added F9 routing and screen-local Tab/Shift+Tab focus behavior; reviewed by Person A |
 
 ---
@@ -464,6 +464,6 @@ Technical basis: Person B's Phase 1 brief recorded the decisions without a separ
 | 2026-12-17 | 7.2 (O-10) | Shared shell exposes `Register`, `Navigate`, `SetCurrentUser`, `CurrentUsername`, `APIClientSnapshot`, `Notify`, `QueueUpdateDraw`, `ConnectWS`, and TCP/UDP status setters; TCP session ID is copied to HTTP client state | B | One tview application owns navigation; snapshots prevent credential races in the unlocked HTTP client; sending `X-Session-ID` lets the server suppress an echo to the originating TCP session | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
 | 2026-12-17 | 7.4 (O-09) | B owns Connection Status and Help; A reports TCP session and UDP subscription through `SetTCP`/`SetUDP`; catalog state is shown only when `/api/health` reports it | B, A | Keeps protocol state in one shared screen without claiming unavailable health information | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
 | 2026-12-17 | 1.3, 1.2 (O-01/O-12) | A's gRPC adapters live in `internal/catalogadapter`, translate typed catalog errors, and reject totals outside the non-negative `int32` range | A | Keeps `catalogclient` independent of A's packages and prevents silent numeric truncation | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
-| 2026-12-17 | 3.4, 7.4 (O-09) | `/api/health` calls `SearchManga("", 1)` with a 2-second deadline and returns HTTP 200 with `catalog: up|down` | A | Separates backend liveness from catalog availability while bounding the health request | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
+| 2026-12-17 | 3.4, 7.4 (O-09) | `/api/health` calls the adapter's `Ping` with a 1-second deadline and returns HTTP 200 with `catalog: up|down` | A | Separates backend liveness from catalog availability while bounding the health request | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
 | 2026-12-17 | 7.2–7.4 (O-09/O-10) | Register A's four screens in B's shell; after login start TCP/UDP and WS, report TCP session/UDP subscription, and close clients on logout/exit | A | Reuses one shared app and token, preserves TCP session echo suppression, and makes lifecycle cleanup explicit | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
 | 2026-12-17 | 7.2, 7.4 | Route F9 to Login; keep Escape screen-local and support Tab/Shift+Tab focus navigation in shared screens | A+B | Supports the registered Login page without breaking individual screen interactions | `APPROVED_BY_PERSON_A` | Approved during staged implementation review |
