@@ -277,7 +277,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
   - Person A's screens integrate into Person B's shared application. A does **not** create an independent TUI application.
 - "Add to Library" is an action on B's Manga Details screen that calls A's endpoint (§7.5).
 - **[Changed in Phase 1]** Connection Status moved from A (earlier proposal in §7.4) to B. Help is now explicitly B's. The ownership matches the screen split in the project division document (`mangahub.md`) and the screen list in A's `CLAUDE.md`.
-- Page names in `tview.Pages` — Proposed (**not decided**): `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`. The proposed list has no page for Help (see O-10).
+- Page names in `tview.Pages`: `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`, and `help`. Person A's four pages remain to be registered and reviewed before merge.
 - Requires Person A review before integration.
 
 ### 7.2 Shared App state
@@ -289,31 +289,38 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
   - `ConnectionStatus` — the HTTP, TCP, UDP, gRPC and WebSocket connection states;
   - `Navigate()` — screen navigation;
   - `Notify()` — application-wide notification mechanism.
-- How Person A registers and accesses screens (conceptual; exact Go names and signatures are **not** specified here and will be defined by B in the TUI shell design, then reviewed by A):
-  1. *Registration.* A builds each of its screens as a tview primitive. B's shell adds it to `Pages` under a page name. A never creates its own `tview.Application`.
-  2. *Access to shared state.* A screen reaches shared state only through the `App` it is given: `APIClient` for HTTP calls, `CurrentUser` for the logged-in user, `ConnectionStatus` to report or read connection state, `Navigate()` to switch screens and `Notify()` to show application-wide messages.
-  3. *Background events.* A's TCP and UDP clients already take callbacks (`tcpsync.Client.Run(onProgress)` and `udpnotify.Client.Run(onMessage)`). The callbacks run on network goroutines, so any widget change inside them must go through `app.QueueUpdateDraw`.
+- Shell API: `NewApp(Config)`, `Register(Page, tview.Primitive)`, `Navigate(Page)`, `SetCurrentUser(username, token)`, `CurrentUsername()`, `APIClientSnapshot()`, `Notify(string)`, and `QueueUpdateDraw(func())`. `Config` carries the backend URL and TCP/UDP client addresses; the WebSocket URL defaults from the backend URL. Page constants are `PageLogin`, `PageBrowser`, `PageDetails`, `PageLibrary`, `PageUpdateChapter`, `PageDiscussion`, `PageNotifications`, `PageStatus`, and `PageHelp`.
+- Person A registers its screens in the shared application:
+  ```go
+  app.Register(tui.PageLogin, loginPrimitive)
+  app.Register(tui.PageLibrary, libraryPrimitive)
+  app.Register(tui.PageUpdateChapter, updateChapterPrimitive)
+  app.Register(tui.PageNotifications, notificationsPrimitive)
+  ```
+  A never creates a second `tview.Application`.
+- After login, A calls `app.SetCurrentUser(username, token)`, starts its TCP and UDP clients, and may call `app.ConnectWS(token)`. Use `APIClientSnapshot()` for each HTTP operation; it returns a copy with the current JWT and TCP session ID, avoiding concurrent reads while login/logout updates shared credentials.
+- `ConnectionStatus.SetTCP(connected, sessionID)` stores the TCP state and the session ID in the shared HTTP client, so progress PUTs include `X-Session-ID` and the server can avoid echoing the update to that same TCP session. `SetUDP(subscribed)` stores the UDP state. A's client callbacks run on network goroutines; widget changes from them must go through `app.QueueUpdateDraw(...)`.
 - `APIClient` is the existing `apiclient.Client`. It already holds the JWT (`Token`) and the TCP session id (`SessionID`, sent as `X-Session-ID`), so the earlier proposal to add separate `Token` and `TCPSessionID` fields to `App` is dropped. `apiclient.Client` has no locking (see O-10).
 - `gRPC` in `ConnectionStatus`: the TUI never calls the Catalog Service directly (spec §2). That state can therefore only reflect what the backend reports (see O-09).
 - **[Changed in Phase 1]** The earlier proposal listed `*tview.Application`, `Token`, `Username`, `TCPSessionID` and the constructor form `NewXxxPage(app *App) tview.Primitive`; these are replaced by the decision above.
-- Requires Person A review before integration.
+- Person A must review the shared shell and its API before merging the four A-owned screens.
 
 ### 7.3 Background network goroutines → screens
 - Proposed: A writes the clients inside `internal/tcpsync` and `internal/udpnotify` (sharing message structs with the server side), started after login. They take callbacks (`OnProgress(event)`, `OnNewChapter(event)`) supplied by the screens; callbacks always wrap widget changes in `app.QueueUpdateDraw`.
-- Connection state (TCP connected / UDP subscribed / WS connected) is exposed for the Connection Status screen. B exposes the WS state; A's clients must expose TCP and UDP state. Today they do not (see O-09).
+- The shell exposes setters for TCP connected/session ID and UDP subscribed state, and B reports WebSocket state. A's TCP/UDP clients must call those setters on connection, acknowledgement, and disconnect events (see O-09).
 - Decision: Not decided in Phase 1. The code of A's clients is consistent with the callback model.
 
 ### 7.4 Connection Status / Help screen (required by spec)
 - **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** Person B owns both the Connection Status screen and the Help screen (§7.1).
-- Proposed content (not decided): backend HTTP reachability (`GET /api/health`, incl. catalog up/down), TCP connected + session id, UDP subscribed, WS connected, logged-in username, configured addresses/ports, key shortcuts.
-- Needs from A: TCP and UDP connection state exposed by A's clients (getter or state callback), and the `catalog` field in `/api/health` (§3.4).
+- Connection Status displays HTTP reachability, the backend-reported catalog state, TCP connected/session ID, UDP subscription, WebSocket state, logged-in username, configured addresses, and key shortcuts. A's TCP/UDP screens report client state through `ConnectionStatus.SetTCP` and `SetUDP`; their message callbacks must use `app.QueueUpdateDraw` for widget updates.
+- The backend currently returns only `{"status":"ok"}` from `/api/health`; until it also reports `catalog`, the TUI displays `not reported`. O-09 remains open for that field and A's TCP/UDP state reporting.
 - **[Changed in Phase 1]** The earlier proposal named A as owner.
-- Requires Person A review before integration.
+- Person A must review the shared status and help screens before they are merged with A-owned screens.
 
 ### 7.5 `internal/apiclient`
 - "Add to Library" lives on B's Details screen but calls A's endpoint.
-- Proposed: one package, each person writes the methods for their own endpoints (`Register/Login/Library/AddToLibrary/UpdateProgress` = A; `Search/GetManga` = B). Shared `do()` helper + error type carrying the HTTP status (owner: A).
-- Decision: Not decided in Phase 1. A's methods and the `do()` helper exist.
+- One package; each person writes methods for their endpoints (`Register/Login/Library/AddToLibrary/UpdateProgress` = A; `SearchManga/GetManga/Health` = B). The shared `do()` helper and HTTP-status error type are owned by A.
+- B's Manga and health methods use the shared `do()` helper; A's methods and the helper already exist.
 
 ---
 
@@ -386,8 +393,8 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | O-02 | Whether A's endpoints and `RequireAuth` (also used for `/ws` 401) adopt stable error codes; they currently return human-readable messages. Manga endpoint codes are decided in §3.5. | §3.1, §2.2, §3.5 | A+B |
 | O-07 | Behaviour when `REDIS_ADDR` is set but Redis is unreachable (F07 only). `.env.example` shows a non-empty `REDIS_ADDR`. | §8.2 | A+B |
 | O-08 | `internal/config` lacks `CATALOG_DB` and `REDIS_ADDR`. A owns the package; who edits it is not decided. | §8.2 | A |
-| O-09 | Sources for `ConnectionStatus`: A's TCP and UDP clients expose no state; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. Who writes each state is not decided. | §7.2–7.4, §3.4 | A+B |
-| O-10 | TUI shell design: exact screen-registration API, page names (including Help), who starts the TCP and UDP clients after login, where `CurrentUser` gets the username (`apiclient.Login` currently keeps only the token), and thread safety of the shared `apiclient.Client` (it has no locking). | §7 | B (A reviews) |
+| O-09 | A's TCP and UDP clients still need to report connected/subscribed state through the shell setters; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. | §7.2–7.4, §3.4 | A+B |
+| O-10 | Person A must integrate and review its four screens in the shared shell; API calls must use `APIClientSnapshot()` because `apiclient.Client` itself has no locking. | §7 | A+B |
 | O-12 | A's release body field `chapter` is a Go `int`; the RPC field is `int32`. The adapter must not silently truncate a larger value. A's handler also rejects `chapter < 1` before the RPC is called. | §1.2, §4.2 | A |
 | O-13 | Two error-mapping sites exist (B's Manga handlers and A's handlers) now that the shared helper is no longer defined. | §1.4 | A+B |
 | O-15 | `GET /api/library` calls the catalog once per row, sequentially, with a 2 s deadline each. The worst case is longer than `apiclient`'s 5 s HTTP timeout. | §1.5 | A |
@@ -408,9 +415,9 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | 2.2 | WS token header proposed | WS token header decided; query-parameter tokens excluded |
 | 2.3 | "B please confirm `/ws` will use `RequireAuth` / `CurrentUser`" | Confirmed as "reuse existing JWT validation" |
 | 3.1, 3.5 | `error` = short human-readable message for every 4xx/5xx; Manga API schema open | `error` = stable machine-readable code; Manga JSON shape, search envelope, limits and HTTP status mapping recorded |
-| 7.1 | Page names proposed | Screen ownership decided; page names still proposed |
-| 7.2 | `App` with `*tview.Application`, `Token`, `Username`, `TCPSessionID`, `NewXxxPage` | `App` manages `Pages`, `CurrentUser`, `APIClient`, `WSClient`, `ConnectionStatus`, `Navigate()`, `Notify()` |
-| 7.4 | A owns Connection Status / Help | B owns Connection Status / Help |
+| 7.1 | Page names proposed | Recorded page constants including Help; Person A's four screens remain to be registered and reviewed |
+| 7.2 | `App` with `*tview.Application`, `Token`, `Username`, `TCPSessionID`, `NewXxxPage` | Added shared shell API, page constants, A screen-registration examples, credential snapshots, and TCP/UDP callback guidance; Person A review is required before merge |
+| 7.4 | A owns Connection Status / Help | B owns Connection Status / Help; displayed fields and A's TCP/UDP state update API recorded |
 | 8.2 | `REDIS_ADDR` = `localhost:6379`; `BACKEND_DB`, `ADMIN_USERNAMES`, `BACKEND_HOST` in the table | `REDIS_ADDR` empty and optional; the three other variables kept, listed separately |
 | 9 | "`go.mod` currently says `go 1.27.1`" | Minimum Go 1.25.0, `go.mod` at `go 1.25.0`; protobuf toolchain documented |
 | 8.2 | Catalog listen address unspecified | Added `CATALOG_LISTEN_ADDR=:9092`, distinct from backend dial target `CATALOG_ADDR` |
@@ -421,6 +428,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | 10 | — | Added O-17 (limit/search behavior) and O-20 (public Manga routes); narrowed O-02 to A-owned errors and `RequireAuth` |
 | 2.4 | WebSocket room, message, validation, and slow-client behavior unspecified (O-11) | Added authenticated WebSocket message contract, validation limits, error codes, keepalive, and in-memory room behavior |
 | 8.1, 10 | Person A authorized Manga wiring only; `/ws` wiring open under O-14 | Person A authorized all TODO(B) wiring; `/ws` route and Hub lifecycle implemented; O-11 and O-14 closed |
+| 7.2, 7.4, 10 | TUI shell registration/state API unspecified under O-10; TCP/UDP status ownership unresolved under O-09 | Recorded shell API and Person A integration/review steps; O-10 narrowed to A screen integration and O-09 retained for backend catalog health and A client reporting |
 
 ---
 
@@ -449,3 +457,5 @@ Technical basis: Person B's Phase 1 brief recorded the decisions without a separ
 | 2026-12-17 | 8.1 (O-14) | Person B may wire `catalogclient` and Manga routes only at TODO(B); `/ws` wiring remains open and TODO(A) adapters are out of scope | A | Keeps the integration change within the explicitly approved boundary | `DECIDED_BY_PERSON_A` | Approved |
 | 2026-12-17 | 2.4 (O-11) | WebSocket `/ws` uses Bearer JWT auth; room and message schemas, membership rules, limits, error codes, keepalive, slow-client behavior, and in-memory scope are defined | B | Provides a bounded, authenticated discussion protocol without adding persistence or allowing sender spoofing | `DECIDED_BY_PERSON_B` | Confirmed for M3 |
 | 2026-12-17 | 8.1, 10 (O-14) | Person B wires the `/ws` route at TODO(B) and runs the Hub with the backend signal context; no TODO(A) adapters are changed | A | Uses the existing authentication and process shutdown lifecycle while respecting package ownership | `DECIDED_BY_PERSON_A` | Approved |
+| 2026-12-17 | 7.2 (O-10) | Shared shell exposes `Register`, `Navigate`, `SetCurrentUser`, `CurrentUsername`, `APIClientSnapshot`, `Notify`, `QueueUpdateDraw`, `ConnectWS`, and TCP/UDP status setters; TCP session ID is copied to HTTP client state | B | One tview application owns navigation; snapshots prevent credential races in the unlocked HTTP client; sending `X-Session-ID` lets the server suppress an echo to the originating TCP session | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
+| 2026-12-17 | 7.4 (O-09) | B owns Connection Status and Help; A reports TCP session and UDP subscription through `SetTCP`/`SetUDP`; catalog state is shown only when `/api/health` reports it | B, A | Keeps protocol state in one shared screen without claiming unavailable health information | `DECIDED_BY_PERSON_B` | A review required before merging A screens |
