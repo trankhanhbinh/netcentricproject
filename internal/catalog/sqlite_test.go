@@ -14,10 +14,62 @@ func openTestRepository(t *testing.T) *Repository {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
-	if err := repo.Seed(context.Background(), DemoSeed()); err != nil {
+	if err := repo.Seed(context.Background(), smallTestSeed()); err != nil {
 		t.Fatal(err)
 	}
 	return repo
+}
+
+func smallTestSeed() []Manga {
+	return []Manga{
+		{
+			ID: "one-piece", Title: "One Piece", Author: "Eiichiro Oda",
+			Genres: []string{"Action", "Adventure", "Fantasy"},
+			Status: StatusOngoing, TotalChapters: 1100,
+			Description: "A pirate adventure about a crew searching for a legendary treasure.",
+		},
+		{
+			ID: "naruto", Title: "Naruto", Author: "Masashi Kishimoto",
+			Genres: []string{"Action", "Adventure", "Fantasy"},
+			Status: StatusCompleted, TotalChapters: 700,
+			Description: "A young ninja dreams of becoming the leader of his village.",
+		},
+		{
+			ID: "attack-on-titan", Title: "Attack on Titan", Author: "Hajime Isayama",
+			Genres: []string{"Action", "Drama", "Dark Fantasy"},
+			Status: StatusCompleted, TotalChapters: 139,
+			Description: "Humanity fights for survival behind enormous walls.",
+		},
+	}
+}
+
+func TestDemoSeedHasThirtyItemsAndAllPublicationStatuses(t *testing.T) {
+	seed := DemoSeed()
+	if len(seed) != 30 {
+		t.Fatalf("DemoSeed() returned %d items, want 30", len(seed))
+	}
+
+	wantStatuses := map[Status]bool{
+		StatusOngoing:   false,
+		StatusCompleted: false,
+		StatusHiatus:    false,
+		StatusCancelled: false,
+	}
+	seenIDs := make(map[string]bool, len(seed))
+	for _, manga := range seed {
+		if seenIDs[manga.ID] {
+			t.Errorf("duplicate manga ID %q", manga.ID)
+		}
+		seenIDs[manga.ID] = true
+		if _, ok := wantStatuses[manga.Status]; ok {
+			wantStatuses[manga.Status] = true
+		}
+	}
+	for status, found := range wantStatuses {
+		if !found {
+			t.Errorf("DemoSeed() does not include status %q", status)
+		}
+	}
 }
 
 func TestValidMangaID(t *testing.T) {
@@ -114,7 +166,7 @@ func TestPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Seed(context.Background(), DemoSeed()); err != nil {
+	if err := repo.Seed(context.Background(), smallTestSeed()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.UpdateChapters(context.Background(), "naruto", 701); err != nil {

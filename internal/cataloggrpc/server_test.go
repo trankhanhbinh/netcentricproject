@@ -59,8 +59,31 @@ func newTestGRPCClient(t *testing.T, items []catalog.Manga) catalogv1.MangaCatal
 	return catalogv1.NewMangaCatalogClient(conn)
 }
 
+func searchTestSeed() []catalog.Manga {
+	return []catalog.Manga{
+		{
+			ID: "one-piece", Title: "One Piece", Author: "Eiichiro Oda",
+			Genres: []string{"Action", "Adventure", "Fantasy"},
+			Status: catalog.StatusOngoing, TotalChapters: 1100,
+			Description: "A pirate adventure about a crew searching for a legendary treasure.",
+		},
+		{
+			ID: "naruto", Title: "Naruto", Author: "Masashi Kishimoto",
+			Genres: []string{"Action", "Adventure", "Fantasy"},
+			Status: catalog.StatusCompleted, TotalChapters: 700,
+			Description: "A young ninja dreams of becoming the leader of his village.",
+		},
+		{
+			ID: "attack-on-titan", Title: "Attack on Titan", Author: "Hajime Isayama",
+			Genres: []string{"Action", "Drama", "Dark Fantasy"},
+			Status: catalog.StatusCompleted, TotalChapters: 139,
+			Description: "Humanity fights for survival behind enormous walls.",
+		},
+	}
+}
+
 func TestSearchManga(t *testing.T) {
-	client := newTestGRPCClient(t, catalog.DemoSeed())
+	client := newTestGRPCClient(t, searchTestSeed())
 	ctx := context.Background()
 
 	resp, err := client.SearchManga(ctx, &catalogv1.SearchMangaRequest{})
