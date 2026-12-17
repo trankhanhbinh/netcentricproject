@@ -1,51 +1,115 @@
 # MangaHub — Interface Contract (A ↔ B)
 
-Status: **DRAFT** — every item below must be agreed by both A and B before code depends on it.
+Status: **PARTIALLY DECIDED** — last updated 2026-12-17 (Phase 1: contract finalization).
+
+- Items marked `DECIDED_BY_PERSON_B` are final design decisions made by Person B in Phase 1. They are **not approved by Person A**. Where a decision touches Person A's code or interfaces it carries the note *"Requires Person A review before integration."*
+- Items marked **Proposed** are earlier suggestions (mostly from A) that nobody has decided.
+- Items marked **Not decided** had no decision in Phase 1. They are listed in §10 (Open issues) when something is still missing.
+- No item is `APPROVED_BY_BOTH`. The original rule still applies: code must not depend on an item until both A and B have agreed to it.
+
 Source of truth for requirements: `docs/spec.pdf` (v3.0). This file only pins down what the spec leaves open.
 
-How to use: for each item, fill **Decision** and initials. "Proposed" is A's suggested default, not a decision.
-
 Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B** = Person B (gRPC catalog, search/details, WS chat, TUI shell) · **A+B** = shared.
+
+Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11 (Change record).
 
 ---
 
 ## 1. gRPC catalog boundary (B owns `.proto`, A is a consumer)
 
 ### 1.1 Manga ID format — A+B
-- Proposed: string slug, lowercase, `[a-z0-9-]+` (e.g. `one-piece`), matching the spec examples. Used as-is in HTTP paths, SQLite `user_library.manga_id`, TCP and UDP messages.
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** manga IDs are lowercase slugs. Validation rule: `^[a-z0-9-]{1,64}$`. Examples: `one-piece`, `naruto`, `attack-on-titan`.
+- An ID is stable after creation (it is never renamed or reused). It is used as-is in HTTP paths, in SQLite `user_library.manga_id`, and in TCP and UDP messages.
+- Compatibility: Person A's existing validation (`mangaIDRe` in `internal/library/handler.go`, exposed as `library.ValidMangaID`) uses the identical expression. No change to A's code is needed.
+- Consequence for B: every ID in the catalog seed must match this rule.
+- **[Changed in Phase 1]** The earlier proposal `[a-z0-9-]+` had no length limit; the `{1,64}` bound is now part of the rule.
+- B validates every incoming manga ID independently in `internal/catalog` using `^[a-z0-9-]{1,64}$`; `catalogclient` does not import `internal/library`. For `GET /api/manga/:id`, malformed IDs return HTTP 400; valid-format IDs that do not exist return HTTP 404.
 
 ### 1.2 `UpdateChapters` shape — B (A calls it from the release endpoint)
-- Proposed request: `{ manga_id, total_chapters }` (absolute new total, not "+1").
-- Proposed response: the updated `Manga` (so A can broadcast the new total).
-- Proposed errors: unknown ID → `NotFound`; new total ≤ current total or < 0 → `InvalidArgument`.
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** `UpdateChapters` sets an **absolute** chapter count. It is not an increment.
+- Request: `manga_id` (string), `total_chapters` (int32).
+- Response: the updated `Manga` object defined in §1.2.1.
+- Errors:
 
-### 1.3 Shared gRPC client in Gin — A+B
-- A needs `GetManga` too: to validate `0 ≤ current_chapter ≤ total_chapters` and to 404 on `POST /api/library` for unknown manga.
-- Proposed: one package `internal/catalogclient` (owner: B) wrapping the generated client; one connection created in `cmd/backend`, injected into both A's and B's handlers.
-- Proposed deadline: **2 s** per call, set via `context.WithTimeout` inside the wrapper.
-- Decision: ______
+  | Condition | gRPC status |
+  |---|---|
+  | Manga does not exist | `NotFound` |
+  | `total_chapters < 0` | `InvalidArgument` |
+  | `total_chapters <=` current `total_chapters` | `InvalidArgument` |
+  | Success | the updated `Manga` |
 
-### 1.4 gRPC status → HTTP status mapping — A+B (one shared helper)
-| gRPC | HTTP |
-|---|---|
-| `NotFound` | 404 |
-| `InvalidArgument` | 400 |
-| `Unavailable`, `DeadlineExceeded` | 503 |
-| anything else | 500 |
-- Decision: ______
+- Why the response carries the title: A's admin release handler (`internal/admin/handler.go`) reads the returned manga's ID, title and total chapters for the UDP `new_chapter` broadcast and its HTTP reply.
+- Consistency with existing code: A's `StaticCatalog.UpdateChapters` already applies the same rule (`total <= current` → `ErrInvalidChapters`), and the admin handler maps `ErrInvalidChapters` to HTTP 400, which matches `InvalidArgument` → 400 in §1.4. A's HTTP body field `chapter` (§4.2) is the new absolute total and corresponds to the RPC's `total_chapters`.
+- Consistency notes for A's adapter: A's handler pre-validates `chapter >= 1` before calling the catalog, and A's code uses Go `int` while the RPC uses `int32` (see O-12).
+- Requires Person A review before integration.
+
+### 1.2.1 Manga message and Catalog RPC contract — B
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+- `Manga` fields: `id` (string), `title` (string), `author` (string), `genres` (repeated string), `status` (`MangaStatus` enum), `total_chapters` (int32), and `description` (string).
+- `MangaStatus` values: `MANGA_STATUS_UNSPECIFIED`, `MANGA_STATUS_ONGOING`, `MANGA_STATUS_COMPLETED`, `MANGA_STATUS_HIATUS`, `MANGA_STATUS_CANCELLED`.
+- `SearchManga` accepts `query` (string) and `limit` (int32). It searches title and author using case-insensitive substring matching. An empty query returns all manga. A zero limit uses the default 20; values above 100 are capped at 100. Results are sorted by title ascending, case-insensitively. No offset or cursor pagination is included. No matches return an empty list, not an error.
+- `SearchMangaResponse` contains `items` (repeated `Manga`) and `count` (int32). `count` is the number of returned items after applying the limit.
+- `GetManga` accepts `id` (string) and returns one `Manga`. A malformed ID returns gRPC `InvalidArgument`; a valid-format ID that does not exist returns `NotFound`.
+- `UpdateChapters` accepts `manga_id` (string) and `total_chapters` (int32), and returns the updated `Manga`; update validation is defined in §1.2.
+- Proto source: `proto/manga.proto`; package: `mangahub.catalog.v1`; Go package: `mangahub/gen/catalog/v1;catalogv1`.
+- Generated files: `gen/catalog/v1/manga.pb.go` and `gen/catalog/v1/manga_grpc.pb.go`.
+- Service: `MangaCatalog` with RPCs `SearchManga`, `GetManga`, and `UpdateChapters`.
+- Each RPC uses the 2-second deadline defined in §1.3.
+- Requires Person A review before integration only where a shared consumer interface is affected.
+
+### 1.3 Catalog client ownership and shared gRPC client in Gin — A+B
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+  - **Person B owns:** `proto/manga.proto`; the generated Go protobuf code; the generated gRPC client and server code; the Catalog gRPC server (`cmd/catalog`); the catalog SQLite database and its seed data; the `internal/catalogclient` gRPC wrapper.
+  - **Person A owns:** the adapter from B's catalog client to A's existing `library.Catalog` interface, and the adapter from B's catalog client to A's existing `admin.ChapterUpdater` interface.
+  - `internal/catalogclient` **must not import** Person A's `internal/library` or `internal/admin` packages. It returns its own typed errors.
+  - A's adapters translate catalog client results and typed errors into A's interfaces and sentinel errors.
+  - The gRPC request deadline is **2 seconds**.
+- Why A is a consumer: A needs `GetManga` to validate `0 ≤ current_chapter ≤ total_chapters` and to answer 404 on `POST /api/library` for an unknown manga (A's library handlers already do this through `library.Catalog`).
+- Dependency direction:
+
+  ```
+  cmd/backend ── A: adapters ──implement──> library.Catalog, admin.ChapterUpdater
+                     │ call
+                     ▼
+                 B: internal/catalogclient ──gRPC / Protobuf──> cmd/catalog (separate process) ──> catalog SQLite
+  ```
+
+- What A's interfaces expect today (existing code, verified):
+  - `library.Catalog`: `GetManga(ctx, id) (library.Manga, error)`, where `library.Manga` is `{ID, Title, TotalChapters}`.
+  - `admin.ChapterUpdater`: `UpdateChapters(ctx, id, total int) (library.Manga, error)`.
+  - Sentinel errors in package `library`: `ErrMangaNotFound`, `ErrCatalogUnavailable`, `ErrInvalidChapters`. The comments in `internal/library/catalog.go` say NotFound → `ErrMangaNotFound`, Unavailable/DeadlineExceeded → `ErrCatalogUnavailable`, and `InvalidArgument` from a release → `ErrInvalidChapters`.
+- Carried over from the earlier proposal (not restated in the decision): one connection is created in `cmd/backend` and injected where needed. The 2 s deadline is applied per call inside `catalogclient` with `context.WithTimeout`, because A's handlers pass the HTTP request context with no deadline of their own.
+- `StaticCatalog` (`internal/library/static_catalog.go`) is a temporary stand-in marked `TODO(A)` for removal once A's adapters exist.
+- Not decided: the names and shape of `catalogclient`'s typed errors and the package where A's adapters live (see O-01).
+- Requires Person A review before integration.
+
+### 1.4 gRPC status → HTTP status mapping — A+B
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+
+  | gRPC status | HTTP status |
+  |---|---|
+  | `NotFound` | 404 |
+  | `InvalidArgument` | 400 |
+  | `Unavailable` | 503 |
+  | `DeadlineExceeded` | 503 |
+  | Other errors | 500 |
+
+- The HTTP body follows §3.1.
+- Consistency with existing code: `library.catalogError` and the admin release handler already produce 404, 503, 500 and (admin only) 400 for the corresponding sentinel errors.
+- **[Changed in Phase 1]** The earlier proposal of "one shared helper" is no longer defined. With the new ownership there are two places that map errors: B's Manga handlers map `catalogclient` typed errors to HTTP using this table; A's handlers keep mapping A's sentinel errors, after A's adapter has translated the typed errors. Both must follow this table (see O-13).
+- Requires Person A review before integration.
 
 ### 1.5 Library list needs titles — A+B
-- `user_library` stores only `manga_id`. My Library screen needs title + total chapters.
+- `user_library` stores only `manga_id`. My Library needs title and total chapters.
 - Options: (a) backend calls `GetManga` per row (N calls); (b) B adds a batch RPC, e.g. `GetMangaBatch(ids)`; (c) TUI fetches details itself.
-- Proposed: (a) for now (library sizes are small); if catalog is down, return rows with `title` empty rather than failing the whole list. Revisit (b) later if time allows.
-- Decision: ______
+- Proposed: (a) for now (library sizes are small); if the catalog is down, return rows with an empty `title` rather than failing the whole list. This is what A's handler does today. Revisit (b) later if time allows.
+- Consequence of the 2 s deadline (§1.3): a library with N rows can take up to N × 2 s in the worst case, because A's handler calls the catalog sequentially. `apiclient` times out after 5 s (see O-15).
+- Decision: Not decided in Phase 1.
 
 ### 1.6 Redis invalidation (only if B implements F07) — A+B
 - After `UpdateChapters` succeeds in A's release handler, the `manga:<id>` cache key must be deleted.
-- Proposed: B's `catalogclient` (or cache wrapper) exposes `UpdateChapters` that invalidates internally, so A's handler doesn't know Redis exists.
-- Decision: ______
+- Proposed: B's `catalogclient` (or cache wrapper) exposes `UpdateChapters` that invalidates internally, so A's handler and adapter do not know Redis exists.
+- Decision: Not decided in Phase 1. Redis stays optional (§8.2).
 
 ---
 
@@ -54,16 +118,26 @@ Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B**
 ### 2.1 JWT
 - Proposed: HS256, secret from env `JWT_SECRET` (required at startup, no hardcoded default in code; `.env.example` holds a dummy). Claims: `sub` = user id (string), `username`, `exp` = now + **24 h**, `iat`.
 - Admin flag: see 4.1.
-- Decision: ______
+- Decision: Not decided in Phase 1. Implemented by A in PR #2.
 
 ### 2.2 How each channel carries the token
-| Channel | Proposed |
-|---|---|
-| HTTP | `Authorization: Bearer <jwt>` |
-| WebSocket `/ws` (B) | `Authorization: Bearer <jwt>` header on the upgrade request (Gorilla `Dialer.Dial` accepts headers); reuse A's middleware |
-| TCP | first line `{"type":"auth","token":"<jwt>"}` |
-| UDP | `token` field in every subscribe/unsubscribe datagram |
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`** for the WebSocket row:
+
+  | Channel | Token transport |
+  |---|---|
+  | HTTP | `Authorization: Bearer <jwt>` |
+  | WebSocket `/ws` (B) | **Decided:** `Authorization: Bearer <jwt>` header on the HTTP upgrade request |
+  | TCP | Proposed: first line `{"type":"auth","token":"<jwt>"}` |
+  | UDP | Proposed: `token` field in every subscribe/unsubscribe datagram |
+
+- Requirements for `/ws`:
+  - Reject a request without a valid JWT; no WebSocket connection is established for it.
+  - A Gorilla client can send the header on the upgrade request (`Dialer.Dial` accepts request headers).
+  - Reuse A's existing JWT validation logic. No second authentication system.
+  - WebSocket connections are available only to authenticated users.
+  - JWTs are **never** placed in query parameters.
+- Existing behavior to be aware of: `auth.RequireAuth` answers 401 with a human-readable body (`missing bearer token` / `invalid or expired token`), not a §3.1 error code (see O-02).
+- Requires Person A review before integration.
 
 ### 2.3 Shared validation function — A
 - Implemented in PR #2. The parser is a method, not a free function, because it needs the secret:
@@ -71,32 +145,49 @@ Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B**
   - `tokens.Parse(raw string) (auth.Identity, error)` — HS256 only, expiry required; any failure wraps `auth.ErrInvalidToken`. Use this from TCP, UDP and WS (no Gin needed).
   - `auth.RequireAuth(tokens)` Gin middleware (401), `auth.RequireAdmin()` (403, after `RequireAuth`), `auth.CurrentUser(c) auth.Identity`.
   - `auth.Identity{UserID int64, Username string, Admin bool}` — the only source of the user's identity.
-- Decision: done (A) — B please confirm `/ws` will use `RequireAuth` / `CurrentUser`: ______
+- B's confirmation: **Person B decided that `/ws` reuses A's existing JWT validation** (§2.2). Using `RequireAuth` / `CurrentUser` or `tokens.Parse` is an implementation choice inside that decision. Status: `DECIDED_BY_PERSON_B`. Requires Person A review before integration.
 
 ---
 
 ## 3. HTTP bodies — A+B (one style for all endpoints)
 
 ### 3.1 Error body
-- Proposed: `{"error": "<short human-readable message>"}` for every 4xx/5xx.
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** error responses are JSON of the form `{"error":"error_code"}`.
+  - `error` contains a **stable, machine-readable error code**.
+  - The HTTP status represents the error category.
+  - Responses never expose stack traces or internal debugging information.
+  - The format is applied consistently to the **Manga HTTP endpoints** (`GET /api/manga`, `GET /api/manga/:id`).
+- **[Changed in Phase 1]** The earlier proposal used the same `error` key but with a short human-readable message for every 4xx/5xx.
+- Not decided: the list of error codes (O-02). Also not decided: whether A's endpoints adopt codes. A's handlers and `RequireAuth` currently return human-readable strings (for example `unknown manga`, `catalog unavailable`, `invalid username or password`). `apiclient.APIError` carries the `error` string either way, so the TUI must be able to show both kinds.
+- Requires Person A review before integration.
 
 ### 3.2 Register / login — A
 - `POST /api/auth/register` body `{"username","password"}` → `201 {"id","username"}`; duplicate → 409.
 - `POST /api/auth/login` same body → `200 {"token","username"}`; wrong credentials → 401 (same message for unknown user and wrong password).
 - Proposed validation: username 3–32 chars `[a-zA-Z0-9_]`; password ≥ 6 chars. Violations → 400.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned; implemented in PR #2).
 
 ### 3.3 Library — A
 - `GET /api/library` → `200 [{"manga_id","title","total_chapters","status","current_chapter","version","updated_at"}]`.
 - `POST /api/library` body `{"manga_id","status"?}` → `201` entry; default status `plan-to-read`, chapter 0, **version 1**. Already in library → 409. Unknown manga → 404.
 - `PUT /api/library/:mangaId/progress` body `{"current_chapter"?, "status"?}` (at least one) → `200` updated entry. Not in library → 404. Out of range / bad status → 400.
 - Open: auto-set `completed` when `current_chapter == total_chapters`? Proposed: **no**, user sets status explicitly (keeps behaviour predictable in demo).
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned; implemented in PR #4).
 
 ### 3.4 Health — A
 - `GET /api/health` → `200 {"status":"ok","catalog":"up"|"down"}` (catalog checked with a short-deadline gRPC call). Backend itself always 200 if it can answer.
-- Decision: ______
+- Decision: Not decided in Phase 1. Note: the current handler in `cmd/backend/main.go` returns only `{"status":"ok"}`; the `catalog` field is not implemented yet (see O-09).
+
+### 3.5 Manga catalog HTTP API — B
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+- `GET /api/manga?q=one&limit=20` returns `200` with `{"items":[Manga...],"count":1}`. Each item uses the `Manga` JSON fields `id`, `title`, `author`, `genres` (array of strings), `status` (one of `UNSPECIFIED`, `ONGOING`, `COMPLETED`, `HIATUS`, `CANCELLED`; without the `MANGA_STATUS_` prefix), `total_chapters`, and `description`.
+- `q` is optional and follows the Catalog search semantics in §1.2.1. `limit` is optional; default 20, maximum 100.
+- Empty search results return `200 {"items":[],"count":0}`. `count` is the number of items returned after applying the limit.
+- `GET /api/manga/:id` returns `200` with one `Manga` object using the same fields.
+- Malformed ID → `400`; valid-format ID not found → `404`; Catalog unavailable → `503`; RPC deadline exceeded → `503`; other internal errors → `500`.
+- Error bodies use the shape in §3.1. The exact error-code vocabulary remains open under O-02.
+- Requires Person A review before integration only if the shared backend wiring in §8.1 is changed.
+
 
 ---
 
@@ -105,13 +196,14 @@ Owner legend: **A** = Person A (auth, library, TCP, UDP, admin release) · **B**
 ### 4.1 Who is admin
 - Options: (a) `role` column in `users`; (b) env `ADMIN_USERNAMES=alice,teacher`, copied into JWT claim `admin: true` at login; (c) separate admin key header.
 - Proposed: (b) — no schema change, still JWT-protected, non-admin → 403.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned; (b) is what the code does today).
 
 ### 4.2 Request
 - `POST /api/admin/manga/:id/release` body `{"chapter": 26}` (new total) → gRPC `UpdateChapters` → on success UDP broadcast → `200 {"manga_id","total_chapters","notified": <count of datagrams sent>}`.
 - `notified` counts datagrams *sent*, not delivered (UDP is best effort).
 - Trigger from: curl / a small script (proposed). TUI admin screen not required by spec.
-- Decision: ______
+- The RPC contract behind this endpoint is fixed in §1.2. The current handler also returns `title` in the response body, which is additional to the shape above.
+- Decision: Not decided in Phase 1 (A-owned).
 
 ---
 
@@ -130,12 +222,12 @@ Framing: one JSON object per line, `\n`-terminated, UTF-8.
 - Option (a): TUI sends header `X-Session-ID: <session_id from auth_ok>` with the PUT; server skips that session.
 - Option (b): push to all sessions of the user; each client ignores events with `version ≤` the version it already shows.
 - Proposed: **(a) + (b)** — (a) matches the spec wording, (b) is a cheap safety net. Missing/unknown header → push to all.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned).
 
 ### 5.2 Disconnects
 - Read error / EOF → remove session from the hub; write error during push → remove that session, continue with others. Never crash.
 - Proposed write deadline per push: 2 s, so one stuck client can't block the others.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned).
 
 ---
 
@@ -153,75 +245,182 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 ### 6.1 Who receives a broadcast
 - Option (a): every subscriber. Option (b): only subscribers whose library contains that manga.
 - Proposed: **(a)** for the core demo (spec says "broadcast to subscribers"); (b) is an easy extension to mention in the report.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned).
 
 ### 6.2 Stale addresses
 - Proposed: subscription expires after 10 min without a re-subscribe; TUI re-sends subscribe every 60 s while logged in (also re-registers after a server restart). Send errors are logged and ignored.
-- Decision: ______
+- Decision: Not decided in Phase 1 (A-owned).
 
 ---
 
 ## 7. TUI integration — A+B (B owns the shell)
 
-### 7.1 Page names in `tview.Pages`
-- Proposed: `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`. Each screen is a constructor `NewXxxPage(app *App) tview.Primitive`.
-- Decision: ______
+### 7.1 TUI screens and ownership
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+  - **Person B owns:** Manga Browser, Manga Details, Discussion, Connection Status, Help.
+  - **Person A owns:** Login, My Library, Update Chapter, Notifications.
+  - Person B provides the shared TUI shell and the screen registration mechanism.
+  - Person A's screens integrate into Person B's shared application. A does **not** create an independent TUI application.
+- "Add to Library" is an action on B's Manga Details screen that calls A's endpoint (§7.5).
+- **[Changed in Phase 1]** Connection Status moved from A (earlier proposal in §7.4) to B. Help is now explicitly B's. The ownership matches the screen split in the project division document (`mangahub.md`) and the screen list in A's `CLAUDE.md`.
+- Page names in `tview.Pages` — Proposed (**not decided**): `login`, `browser`, `details`, `library`, `update-chapter`, `discussion`, `notifications`, `status`. The proposed list has no page for Help (see O-10).
+- Requires Person A review before integration.
 
-### 7.2 Shared client state
-- Proposed: struct `App` (owner: B) holds `*tview.Application`, `*tview.Pages`, `*apiclient.Client`, `Token`, `Username`, `TCPSessionID`, and methods `Navigate(page)`, `Notify(msg)`.
-- Decision: ______
+### 7.2 Shared App state
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** Person B owns the shared `App` structure. It manages:
+  - `Pages` — the screen collection;
+  - `CurrentUser` — authenticated user state;
+  - `APIClient` — the shared HTTP API client;
+  - `WSClient` — the WebSocket client;
+  - `ConnectionStatus` — the HTTP, TCP, UDP, gRPC and WebSocket connection states;
+  - `Navigate()` — screen navigation;
+  - `Notify()` — application-wide notification mechanism.
+- How Person A registers and accesses screens (conceptual; exact Go names and signatures are **not** specified here and will be defined by B in the TUI shell design, then reviewed by A):
+  1. *Registration.* A builds each of its screens as a tview primitive. B's shell adds it to `Pages` under a page name. A never creates its own `tview.Application`.
+  2. *Access to shared state.* A screen reaches shared state only through the `App` it is given: `APIClient` for HTTP calls, `CurrentUser` for the logged-in user, `ConnectionStatus` to report or read connection state, `Navigate()` to switch screens and `Notify()` to show application-wide messages.
+  3. *Background events.* A's TCP and UDP clients already take callbacks (`tcpsync.Client.Run(onProgress)` and `udpnotify.Client.Run(onMessage)`). The callbacks run on network goroutines, so any widget change inside them must go through `app.QueueUpdateDraw`.
+- `APIClient` is the existing `apiclient.Client`. It already holds the JWT (`Token`) and the TCP session id (`SessionID`, sent as `X-Session-ID`), so the earlier proposal to add separate `Token` and `TCPSessionID` fields to `App` is dropped. `apiclient.Client` has no locking (see O-10).
+- `gRPC` in `ConnectionStatus`: the TUI never calls the Catalog Service directly (spec §2). That state can therefore only reflect what the backend reports (see O-09).
+- **[Changed in Phase 1]** The earlier proposal listed `*tview.Application`, `Token`, `Username`, `TCPSessionID` and the constructor form `NewXxxPage(app *App) tview.Primitive`; these are replaced by the decision above.
+- Requires Person A review before integration.
 
 ### 7.3 Background network goroutines → screens
 - Proposed: A writes the clients inside `internal/tcpsync` and `internal/udpnotify` (sharing message structs with the server side), started after login. They take callbacks (`OnProgress(event)`, `OnNewChapter(event)`) supplied by the screens; callbacks always wrap widget changes in `app.QueueUpdateDraw`.
-- Connection state (TCP connected / UDP subscribed / WS connected) exposed for the status screen.
-- Decision: ______
+- Connection state (TCP connected / UDP subscribed / WS connected) is exposed for the Connection Status screen. B exposes the WS state; A's clients must expose TCP and UDP state. Today they do not (see O-09).
+- Decision: Not decided in Phase 1. The code of A's clients is consistent with the callback model.
 
 ### 7.4 Connection Status / Help screen (required by spec)
-- Proposed owner: **A** (A already owns the TCP/UDP clients that produce most of the state).
-- Shows: backend HTTP reachability (`GET /api/health`, incl. catalog up/down), TCP connected + session id, UDP subscribed, WS connected, logged-in username, configured addresses/ports, key shortcuts.
-- Needs from B: the WS client exposes its connection state the same way as 7.3 (a getter or an `OnStateChange` callback).
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:** Person B owns both the Connection Status screen and the Help screen (§7.1).
+- Proposed content (not decided): backend HTTP reachability (`GET /api/health`, incl. catalog up/down), TCP connected + session id, UDP subscribed, WS connected, logged-in username, configured addresses/ports, key shortcuts.
+- Needs from A: TCP and UDP connection state exposed by A's clients (getter or state callback), and the `catalog` field in `/api/health` (§3.4).
+- **[Changed in Phase 1]** The earlier proposal named A as owner.
+- Requires Person A review before integration.
 
 ### 7.5 `internal/apiclient`
 - "Add to Library" lives on B's Details screen but calls A's endpoint.
 - Proposed: one package, each person writes the methods for their own endpoints (`Register/Login/Library/AddToLibrary/UpdateProgress` = A; `Search/GetManga` = B). Shared `do()` helper + error type carrying the HTTP status (owner: A).
-- Decision: ______
+- Decision: Not decided in Phase 1. A's methods and the `do()` helper exist.
 
 ---
 
 ## 8. Process wiring and config — A+B
 
 ### 8.1 `cmd/backend/main.go`
-- Proposed owner: A. Creates DB, catalog client, Gin router; calls `RegisterRoutes` from each package (`auth`, `library`, `admin` = A; `manga`, `ws` = B); starts TCP and UDP listeners; graceful shutdown on Ctrl+C.
-- Decision: ______
+- Proposed owner: A. Creates DB, catalog client, Gin router; calls the route-registration method of each package (`auth`, `library`, `admin` = A; `manga`, `ws` = B); starts TCP and UDP listeners; graceful shutdown on Ctrl+C. (In the current code the method is named `Routes(rg)`.)
+- Decision: Not decided in Phase 1. `main.go` marks the B part with `TODO(B)` and the catalog adapter with `TODO(A)` (see O-14).
+- The Catalog Service is a separate process: its entry point `cmd/catalog` belongs to B (§1.3).
 
 ### 8.2 Environment variables (one `internal/config` package, owner: A)
-| Var | Default |
-|---|---|
-| `HTTP_ADDR` | `:8080` |
-| `TCP_ADDR` | `:9090` |
-| `UDP_ADDR` | `:9091` |
-| `CATALOG_ADDR` | `localhost:9092` |
-| `REDIS_ADDR` | `localhost:6379` |
-| `BACKEND_DB` | `data/backend.db` |
-| `CATALOG_DB` | `data/catalog.db` |
-| `JWT_SECRET` | *(required)* |
-| `ADMIN_USERNAMES` | *(empty)* |
-| `BACKEND_HOST` (TUI) | `localhost` |
-- Decision: ______
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B`:**
+
+  | Variable | Default |
+  |---|---|
+  | `HTTP_ADDR` | `:8080` |
+  | `TCP_ADDR` | `:9090` |
+  | `UDP_ADDR` | `:9091` |
+  | `CATALOG_LISTEN_ADDR` | `:9092` |
+  | `CATALOG_ADDR` | `localhost:9092` |
+  | `CATALOG_DB` | `data/catalog.db` |
+  | `REDIS_ADDR` | *(empty; optional)* |
+  | `JWT_SECRET` | *(required, no default)* |
+
+- Redis remains **optional**. An empty `REDIS_ADDR` means Redis is not configured.
+- Backend database ownership is unchanged: the backend SQLite file (`BACKEND_DB`, default `data/backend.db`) owns `users` and `user_library`; the catalog SQLite file (`CATALOG_DB`) owns the `manga` metadata and is owned by the Catalog Service. The two databases are never merged, and the Gin backend never opens `CATALOG_DB`.
+- Existing variables that this decision does not change (kept from the earlier table): `BACKEND_DB` = `data/backend.db`, `ADMIN_USERNAMES` = *(empty)*, `BACKEND_HOST` (TUI) = `localhost`.
+- Mismatches with the current repository (nothing was changed to hide them):
+  - `internal/config/config.go` has no field for `CATALOG_DB` or `REDIS_ADDR`.
+  - `.env.example` sets `REDIS_ADDR=localhost:6379`, which contradicts the empty default.
+  - `config.go` describes `CATALOG_ADDR` as the backend's dial target. `CATALOG_LISTEN_ADDR` is read by the separate `cmd/catalog` process and does not require changing A's config package.
+- **[Changed in Phase 1]** `REDIS_ADDR` default changed from `localhost:6379` to empty.
+- Requires Person A review before integration (A owns `internal/config` and `.env.example`).
 
 ---
 
 ## 9. Environment — A+B
 
-- **Go version:** `go.mod` currently says `go 1.27.1`. Both machines must have that toolchain, or lower to `go 1.25` (spec minimum). Decision: ______
-- **`go test -race`:** needs cgo (gcc) on Windows. A avoids cgo. Proposed: run `-race` on whichever machine has gcc (or WSL) and record the limitation honestly in the report. Decision: ______
-- **SQLite driver:** both use `modernc.org/sqlite` (pure Go). Catalog DB and backend DB are separate files; Gin never opens the catalog DB. Decision: ______
+- **Go version — `DECIDED_BY_PERSON_B` (2026-12-17):** minimum Go version is **1.25.0**. `go.mod` stays at `go 1.25.0` (verified). **[Changed in Phase 1]** The earlier text claimed `go.mod` said `go 1.27.1`; that was incorrect and is removed. Dependencies are not upgraded in this phase.
+- **Protobuf toolchain — `DECIDED_BY_PERSON_B` (2026-12-17):**
+
+  | Tool | Purpose |
+  |---|---|
+  | `protoc` | Protocol Buffers compiler; reads `proto/manga.proto` and runs the plugins below |
+  | `protoc-gen-go` | Plugin that generates the Go message types |
+  | `protoc-gen-go-grpc` | Plugin that generates the Go gRPC client and server code |
+
+  No `.proto` file and no generated code exist yet; none are produced in Phase 1. The runtime module `google.golang.org/grpc` is not yet in `go.mod` (`google.golang.org/protobuf` is present only as an indirect dependency); module changes will be made at F06 implementation, each with a reason.
+
+  **O-16 — Toolchain versions (`DECIDED_BY_PERSON_B`, 2026-12-17):**
+
+  | Component | Approved version |
+  |---|---|
+  | Minimum Go version | 1.25.0 |
+  | `protoc` | 36.2 |
+  | `protoc-gen-go` | 1.36.12 |
+  | `protoc-gen-go-grpc` | 1.6.2 |
+
+  The developer's local Go version is 1.27.2; this does not change the minimum supported Go version (`go.mod` remains at `go 1.25.0`). Exact versions of `protoc` and both Go plugins must be pinned; do not use `@latest`. gRPC runtime and protobuf runtime dependency versions are deferred to M1 implementation.
+- **`go test -race`:** needs cgo (gcc) on Windows. A avoids cgo. Proposed: run `-race` on whichever machine has gcc (or WSL) and record the limitation honestly in the report. Decision: Not decided in Phase 1.
+- **SQLite driver:** both use `modernc.org/sqlite` (pure Go). Catalog DB and backend DB are separate files; Gin never opens the catalog DB (consistent with §8.2). Decision: Not decided in Phase 1 (the separation itself is stated in §8.2).
+
+---
+
+## 10. Open issues (not decided; do not assume an answer)
+
+| ID | Issue | Section | Who |
+|---|---|---|---|
+| O-01 | Names and shape of `catalogclient`'s typed errors, and the package where A's two adapters live. | §1.3 | A+B |
+| O-02 | The list of `error_code` values for the Manga endpoints. Whether A's endpoints and `RequireAuth` (also used for `/ws` 401) adopt codes; they currently return human-readable messages. | §3.1, §2.2 | A+B |
+| O-07 | Behaviour when `REDIS_ADDR` is set but Redis is unreachable (F07 only). `.env.example` shows a non-empty `REDIS_ADDR`. | §8.2 | A+B |
+| O-08 | `internal/config` lacks `CATALOG_DB` and `REDIS_ADDR`. A owns the package; who edits it is not decided. | §8.2 | A |
+| O-09 | Sources for `ConnectionStatus`: A's TCP and UDP clients expose no state; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. Who writes each state is not decided. | §7.2–7.4, §3.4 | A+B |
+| O-10 | TUI shell design: exact screen-registration API, page names (including Help), who starts the TCP and UDP clients after login, where `CurrentUser` gets the username (`apiclient.Login` currently keeps only the token), and thread safety of the shared `apiclient.Client` (it has no locking). | §7 | B (A reviews) |
+| O-11 | There is no WebSocket message contract. Missing: JSON schema (spec example has `type`, `room`, `text`), room naming rules, who may join which room, sender identity field, size limits, error messages and the slow-client policy. | new section | B |
+| O-12 | A's release body field `chapter` is a Go `int`; the RPC field is `int32`. The adapter must not silently truncate a larger value. A's handler also rejects `chapter < 1` before the RPC is called. | §1.2, §4.2 | A |
+| O-13 | Two error-mapping sites exist (B's Manga handlers and A's handlers) now that the shared helper is no longer defined. | §1.4 | A+B |
+| O-14 | Who wires `catalogclient`, the Manga routes and `/ws` into `cmd/backend/main.go`, which A owns by proposal. | §8.1 | A+B |
+| O-15 | `GET /api/library` calls the catalog once per row, sequentially, with a 2 s deadline each. The worst case is longer than `apiclient`'s 5 s HTTP timeout. | §1.5 | A |
+
+---
+
+## 11. Change record (Phase 1, 2026-12-17)
+
+| § | Before | After |
+|---|---|---|
+| Header | Status DRAFT | Status PARTIALLY DECIDED; decisions marked `DECIDED_BY_PERSON_B`, none approved by A |
+| 1.1 | `[a-z0-9-]+`, no length limit | `^[a-z0-9-]{1,64}$`, IDs stable after creation |
+| 1.2, 1.2.1 | Proposed `{manga_id, total_chapters}` with errors "new total ≤ current or < 0 → InvalidArgument" | Decided; absolute int32 update; full Manga schema and RPC semantics recorded |
+| 1.3 | `internal/catalogclient` shared, injected into both A's and B's handlers | B owns proto, generated code, server, DB, seed and `catalogclient`; A owns both adapters; `catalogclient` must not import `library` or `admin`; 2 s deadline |
+| 1.4 | Mapping with one shared helper; "anything else" → 500 | Mapping decided; `DeadlineExceeded` listed separately; shared helper no longer defined (O-13) |
+| 2.2 | WS token header proposed | WS token header decided; query-parameter tokens excluded |
+| 2.3 | "B please confirm `/ws` will use `RequireAuth` / `CurrentUser`" | Confirmed as "reuse existing JWT validation" |
+| 3.1, 3.5 | `error` = short human-readable message for every 4xx/5xx; Manga API schema open | `error` = stable machine-readable code; Manga JSON shape, search envelope, limits and HTTP status mapping recorded |
+| 7.1 | Page names proposed | Screen ownership decided; page names still proposed |
+| 7.2 | `App` with `*tview.Application`, `Token`, `Username`, `TCPSessionID`, `NewXxxPage` | `App` manages `Pages`, `CurrentUser`, `APIClient`, `WSClient`, `ConnectionStatus`, `Navigate()`, `Notify()` |
+| 7.4 | A owns Connection Status / Help | B owns Connection Status / Help |
+| 8.2 | `REDIS_ADDR` = `localhost:6379`; `BACKEND_DB`, `ADMIN_USERNAMES`, `BACKEND_HOST` in the table | `REDIS_ADDR` empty and optional; the three other variables kept, listed separately |
+| 9 | "`go.mod` currently says `go 1.27.1`" | Minimum Go 1.25.0, `go.mod` at `go 1.25.0`; protobuf toolchain documented |
+| 8.2 | Catalog listen address unspecified | Added `CATALOG_LISTEN_ADDR=:9092`, distinct from backend dial target `CATALOG_ADDR` |
+| 9, Decision log | Protobuf tool versions and installation method undecided | Recorded O-16: minimum Go 1.25.0, `protoc` 36.2, `protoc-gen-go` 1.36.12 and `protoc-gen-go-grpc` 1.6.2; runtime dependency versions deferred to M1 |
+| 10, 11 | — | Added (Open issues, Change record) |
 
 ---
 
 ## Decision log
 
-| Date | Item | Decision | A | B |
-|---|---|---|---|---|
-| | | | | |
+Technical basis: Person B's Phase 1 brief recorded the decisions without a separate rationale. The text below was drafted from `docs/spec.pdf` and the repository; Person B should correct it where it does not match the real reasoning. "A review" is the note required by the Phase 1 rules; no row is approved by Person A.
+
+| Date | § | Decision | Owner | Technical basis | Status | A review |
+|---|---|---|---|---|---|---|
+| 2026-12-17 | 1.1 | Slug IDs, `^[a-z0-9-]{1,64}$`, stable after creation | A+B | Identical to A's `mangaIDRe`; safe in URLs, SQLite, TCP and UDP JSON | `DECIDED_BY_PERSON_B` | No change to A's code needed; A should acknowledge |
+| 2026-12-17 | 1.2 | `UpdateChapters(manga_id, total_chapters int32)` sets an absolute total; returns updated `Manga` (≥ `id`, `title`, `total_chapters`); `NotFound` / `InvalidArgument` rules | B | Admin handler needs title and total for the UDP alert; same rule as `StaticCatalog` | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 1.2.1 | Full Manga schema, enum values, SearchManga/GetManga semantics, proto package and generated-code paths | B | Defines the catalog service's stable protobuf API | `DECIDED_BY_PERSON_B` | B-owned interface; A review required before integration if consumed |
+| 2026-12-17 | 1.1, 3.5 | B-side slug validation; malformed ID 400, valid missing ID 404; Manga HTTP JSON schema and search envelope | B | Keeps HTTP behaviour consistent with catalog ID validation and provides stable JSON for the TUI | `DECIDED_BY_PERSON_B` | B-owned endpoints; A review only for backend wiring |
+| 2026-12-17 | 8.2 | Catalog bind address is `CATALOG_LISTEN_ADDR=:9092`, separate from backend dial target `CATALOG_ADDR=localhost:9092` | B | Separates server listen configuration from the client's target address | `DECIDED_BY_PERSON_B` | No A config change required for `cmd/catalog` |
+| 2026-12-17 | 1.3 | B owns proto, generated code, catalog server, catalog DB and seed, `catalogclient`; A owns the `library.Catalog` and `admin.ChapterUpdater` adapters; `catalogclient` must not import `library` or `admin`; 2 s deadline | B (client side), A (adapters) | Spec F06 needs a separate catalog process and a client deadline; A already defines consumer-side interfaces | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 1.4 | `NotFound` 404, `InvalidArgument` 400, `Unavailable` 503, `DeadlineExceeded` 503, other 500; body per §3.1 | A+B | Spec §4 status codes; matches existing handler behaviour | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 2.2 | `/ws` authenticates with `Authorization: Bearer <token>` on the upgrade request, reusing A's JWT validation; no query-parameter tokens | B (WS), A (auth package) | Spec F05 and §4 require an authenticated upgrade; one auth system; tokens stay out of URLs | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 3.1 | `{"error":"error_code"}` with a stable machine-readable code; applied to the Manga HTTP endpoints | B (Manga endpoints) | Lets the TUI map errors without parsing text; status carries the category | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 7.1 | B owns Manga Browser, Manga Details, Discussion, Connection Status, Help and the shell; A owns Login, My Library, Update Chapter, Notifications; A integrates into B's app | B, A | Spec needs one tview application; matches the split in `mangahub.md` | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 7.2 | B owns shared `App`: `Pages`, `CurrentUser`, `APIClient`, `WSClient`, `ConnectionStatus`, `Navigate()`, `Notify()`; exact fields and signatures not fixed | B | Screens from both owners share one session and one set of connection states | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 8.2 | Env defaults as in §8.2; `CATALOG_DB` = `data/catalog.db`; `REDIS_ADDR` empty and optional; `JWT_SECRET` required; backend and catalog databases stay separate | A (config), B | Matches `config.go` defaults; spec §5 data ownership; spec F07 makes Redis optional | `DECIDED_BY_PERSON_B` | Requires Person A review before integration. |
+| 2026-12-17 | 9 (O-16) | Minimum Go 1.25.0; local Go 1.27.2 does not change the minimum; pin `protoc` 36.2, `protoc-gen-go` 1.36.12 and `protoc-gen-go-grpc` 1.6.2; no `@latest`; runtime dependencies deferred to M1 | B | Establishes reproducible Protobuf code generation while preserving the minimum Go version | `DECIDED_BY_PERSON_B` | Documentation fix only; no A code affected |
