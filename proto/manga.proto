@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package mangahub.catalog.v1;
+
+option go_package = "mangahub/gen/catalog/v1;catalogv1";
+
+enum MangaStatus {
+  MANGA_STATUS_UNSPECIFIED = 0;
+  MANGA_STATUS_ONGOING = 1;
+  MANGA_STATUS_COMPLETED = 2;
+  MANGA_STATUS_HIATUS = 3;
+  MANGA_STATUS_CANCELLED = 4;
+}
+
+message Manga {
+  string id = 1;
+  string title = 2;
+  string author = 3;
+  repeated string genres = 4;
+  MangaStatus status = 5;
+  int32 total_chapters = 6;
+  string description = 7;
+}
+
+message SearchMangaRequest {
+  string query = 1;
+  int32 limit = 2;
+}
+
+message SearchMangaResponse {
+  repeated Manga items = 1;
+  int32 count = 2;
+}
+
+message GetMangaRequest {
+  string id = 1;
+}
+
+message UpdateChaptersRequest {
+  string manga_id = 1;
+  int32 total_chapters = 2;
+}
+
+service MangaCatalog {
+  rpc SearchManga(SearchMangaRequest) returns (SearchMangaResponse);
+  rpc GetManga(GetMangaRequest) returns (Manga);
+  rpc UpdateChapters(UpdateChaptersRequest) returns (Manga);
+}
