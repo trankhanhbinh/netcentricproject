@@ -137,7 +137,7 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   - WebSocket connections are available only to authenticated users.
   - JWTs are **never** placed in query parameters.
 - Existing behavior to be aware of: `auth.RequireAuth` answers 401 with a human-readable body (`missing bearer token` / `invalid or expired token`), not a §3.1 error code (see O-02).
-- Requires Person A review before integration.
+- Implemented in M3 using `auth.RequireAuth(tokens)` on the `/ws` upgrade route and `auth.CurrentUser(c)` to obtain the username.
 
 ### 2.3 Shared validation function — A
 - Implemented in PR #2. The parser is a method, not a free function, because it needs the secret:
@@ -145,7 +145,19 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   - `tokens.Parse(raw string) (auth.Identity, error)` — HS256 only, expiry required; any failure wraps `auth.ErrInvalidToken`. Use this from TCP, UDP and WS (no Gin needed).
   - `auth.RequireAuth(tokens)` Gin middleware (401), `auth.RequireAdmin()` (403, after `RequireAuth`), `auth.CurrentUser(c) auth.Identity`.
   - `auth.Identity{UserID int64, Username string, Admin bool}` — the only source of the user's identity.
-- B's confirmation: **Person B decided that `/ws` reuses A's existing JWT validation** (§2.2). Using `RequireAuth` / `CurrentUser` or `tokens.Parse` is an implementation choice inside that decision. Status: `DECIDED_BY_PERSON_B`. Requires Person A review before integration.
+- B's confirmation: **Person B decided that `/ws` reuses A's existing JWT validation** (§2.2). The implementation uses `RequireAuth` / `CurrentUser`. Status: `DECIDED_BY_PERSON_B`; integration is recorded in M3.
+
+### 2.4 WebSocket discussion contract — B
+- **Decision (Person B, 2026-12-17) — `DECIDED_BY_PERSON_B` (O-11):**
+  - Endpoint: `GET /ws` on the existing HTTP port. The client sends `Authorization: Bearer <jwt>` on the upgrade request. JWTs in query parameters are rejected. Only authenticated users can connect.
+  - Client frames are JSON text messages: `{"type":"join","room":"..."}`, `{"type":"leave","room":"..."}`, or `{"type":"message","room":"...","text":"..."}`. A client cannot supply its sender identity.
+  - Rooms are `general` or a manga slug matching `^[a-z0-9-]{1,64}$`. Every authenticated user may join any valid room. Each connection is in at most one room; joining another room leaves the previous room first.
+  - Server frames are `joined` and `left` acknowledgements, `message` broadcasts (`type`, `room`, authenticated `sender`, trimmed `text`, and UTC RFC3339 `timestamp`), or `error` frames (`type`, `code`, `message`).
+  - Error codes: `invalid_json`, `unknown_type`, `invalid_room`, `not_in_room`, `room_mismatch`, `invalid_message`, and `message_too_long`. Invalid requests receive an error frame and do not close the connection.
+  - Frames are limited to 4096 bytes; message text is trimmed, must not be empty, and is limited to 1000 Unicode code points.
+  - The in-memory Hub has a 32-frame outbound buffer per client. A slow client whose buffer fills is disconnected so it cannot block other room members. Ping is sent every 54 seconds; a missing Pong within 60 seconds closes the connection.
+  - Discussion messages are broadcast only to current members of the selected room; there is no persistence or history in this contract.
+- `cmd/backend` runs the Hub in the same process and stops it when the existing signal context is canceled.
 
 ---
 
@@ -158,8 +170,8 @@ Text changed in Phase 1 is tagged **[Changed in Phase 1]** and is listed in §11
   - Responses never expose stack traces or internal debugging information.
   - The format is applied consistently to the **Manga HTTP endpoints** (`GET /api/manga`, `GET /api/manga/:id`).
 - **[Changed in Phase 1]** The earlier proposal used the same `error` key but with a short human-readable message for every 4xx/5xx.
-- Not decided: the list of error codes (O-02). Also not decided: whether A's endpoints adopt codes. A's handlers and `RequireAuth` currently return human-readable strings (for example `unknown manga`, `catalog unavailable`, `invalid username or password`). `apiclient.APIError` carries the `error` string either way, so the TUI must be able to show both kinds.
-- Requires Person A review before integration.
+- Manga endpoint codes are defined in §3.5. Whether A's endpoints adopt codes remains open under O-02. A's handlers and `RequireAuth` currently return human-readable strings (for example `unknown manga`, `catalog unavailable`, `invalid username or password`). `apiclient.APIError` carries the `error` string either way, so the TUI must be able to show both kinds.
+- M2 implements the Manga error-code contract; A-owned handlers remain unchanged.
 
 ### 3.2 Register / login — A
 - `POST /api/auth/register` body `{"username","password"}` → `201 {"id","username"}`; duplicate → 409.
@@ -309,7 +321,7 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 
 ### 8.1 `cmd/backend/main.go`
 - Proposed owner: A. Creates DB, catalog client, Gin router; calls the route-registration method of each package (`auth`, `library`, `admin` = A; `manga`, `ws` = B); starts TCP and UDP listeners; graceful shutdown on Ctrl+C. (In the current code the method is named `Routes(rg)`.)
-- **Decision (Person A, 2026-12-17) — `DECIDED_BY_PERSON_A`:** Person B may modify only the `TODO(B)` area to create the catalog client and register Manga routes. The `/ws` route remains open under O-14. Do not change the `TODO(A)` adapters.
+- **Decision (Person A, 2026-12-17) — `DECIDED_BY_PERSON_A`:** Person B may modify only the `TODO(B)` area to wire the catalog client, Manga routes, WebSocket route, and Hub lifecycle. The Hub uses the backend signal context for graceful shutdown. Do not change the `TODO(A)` adapters.
 - The Catalog Service is a separate process: its entry point `cmd/catalog` belongs to B (§1.3).
 
 ### 8.2 Environment variables (one `internal/config` package, owner: A)
@@ -376,10 +388,8 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | O-08 | `internal/config` lacks `CATALOG_DB` and `REDIS_ADDR`. A owns the package; who edits it is not decided. | §8.2 | A |
 | O-09 | Sources for `ConnectionStatus`: A's TCP and UDP clients expose no state; the gRPC state can only come from `/api/health`, whose `catalog` field is not implemented. Who writes each state is not decided. | §7.2–7.4, §3.4 | A+B |
 | O-10 | TUI shell design: exact screen-registration API, page names (including Help), who starts the TCP and UDP clients after login, where `CurrentUser` gets the username (`apiclient.Login` currently keeps only the token), and thread safety of the shared `apiclient.Client` (it has no locking). | §7 | B (A reviews) |
-| O-11 | There is no WebSocket message contract. Missing: JSON schema (spec example has `type`, `room`, `text`), room naming rules, who may join which room, sender identity field, size limits, error messages and the slow-client policy. | new section | B |
 | O-12 | A's release body field `chapter` is a Go `int`; the RPC field is `int32`. The adapter must not silently truncate a larger value. A's handler also rejects `chapter < 1` before the RPC is called. | §1.2, §4.2 | A |
 | O-13 | Two error-mapping sites exist (B's Manga handlers and A's handlers) now that the shared helper is no longer defined. | §1.4 | A+B |
-| O-14 | Who wires the `/ws` route into `cmd/backend/main.go`. Person A authorized Person B to wire the catalog client and Manga routes at TODO(B) in §8.1. | §8.1 | A+B |
 | O-15 | `GET /api/library` calls the catalog once per row, sequentially, with a 2 s deadline each. The worst case is longer than `apiclient`'s 5 s HTTP timeout. | §1.5 | A |
 | O-17 | Manga `limit` parsing: negative, non-integer, or int64-overflow values return `400 invalid_limit`; blank/zero defaults to 20; values above 100 are capped; search remains ASCII case-insensitive substring matching. | §3.5 | A |
 | O-20 | Manga search and detail endpoints are public and do not require JWT authentication. | §3.5 | A |
@@ -409,12 +419,14 @@ One JSON object per datagram. Client uses **one** UDP socket (ephemeral local po
 | 3.5 | Error vocabulary, `limit` edge cases, and Manga route authentication open | Public Manga routes; stable endpoint-specific error codes; negative/non-integer/overflow limits return 400, zero defaults, values over 100 cap; ASCII case-insensitive substring search |
 | 8.1, 10 | Ownership of all TODO(B) wiring open under O-14 | Person A authorized Manga wiring only; `/ws` remains open |
 | 10 | — | Added O-17 (limit/search behavior) and O-20 (public Manga routes); narrowed O-02 to A-owned errors and `RequireAuth` |
+| 2.4 | WebSocket room, message, validation, and slow-client behavior unspecified (O-11) | Added authenticated WebSocket message contract, validation limits, error codes, keepalive, and in-memory room behavior |
+| 8.1, 10 | Person A authorized Manga wiring only; `/ws` wiring open under O-14 | Person A authorized all TODO(B) wiring; `/ws` route and Hub lifecycle implemented; O-11 and O-14 closed |
 
 ---
 
 ## Decision log
 
-Technical basis: Person B's Phase 1 brief recorded the decisions without a separate rationale. The text below was drafted from `docs/spec.pdf` and the repository; Person B should correct it where it does not match the real reasoning. "A review" is the note required by the Phase 1 rules; no row is approved by Person A.
+Technical basis: Person B's Phase 1 brief recorded the decisions without a separate rationale. The text below was drafted from `docs/spec.pdf` and the repository; Person B should correct it where it does not match the real reasoning. Phase 1 rows were not approved by Person A; later approvals are marked per row.
 
 | Date | § | Decision | Owner | Technical basis | Status | A review |
 |---|---|---|---|---|---|---|
@@ -435,3 +447,5 @@ Technical basis: Person B's Phase 1 brief recorded the decisions without a separ
 | 2026-12-17 | 3.5 (O-17) | Negative, non-integer, and int64-overflow limits return 400; blank/zero defaults to 20; values above 100 are capped; search remains ASCII case-insensitive substring matching | A | Reject malformed input at the HTTP boundary while retaining the current SQLite search semantics | `DECIDED_BY_PERSON_A` | Approved |
 | 2026-12-17 | 3.5 (O-20) | `GET /api/manga` and `GET /api/manga/:id` are public and do not require a JWT | A | Catalog metadata contains no user-specific data and public reads make F02 independently testable | `DECIDED_BY_PERSON_A` | Approved |
 | 2026-12-17 | 8.1 (O-14) | Person B may wire `catalogclient` and Manga routes only at TODO(B); `/ws` wiring remains open and TODO(A) adapters are out of scope | A | Keeps the integration change within the explicitly approved boundary | `DECIDED_BY_PERSON_A` | Approved |
+| 2026-12-17 | 2.4 (O-11) | WebSocket `/ws` uses Bearer JWT auth; room and message schemas, membership rules, limits, error codes, keepalive, slow-client behavior, and in-memory scope are defined | B | Provides a bounded, authenticated discussion protocol without adding persistence or allowing sender spoofing | `DECIDED_BY_PERSON_B` | Confirmed for M3 |
+| 2026-12-17 | 8.1, 10 (O-14) | Person B wires the `/ws` route at TODO(B) and runs the Hub with the backend signal context; no TODO(A) adapters are changed | A | Uses the existing authentication and process shutdown lifecycle while respecting package ownership | `DECIDED_BY_PERSON_A` | Approved |
