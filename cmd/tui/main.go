@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 
+	"mangahub/internal/apiclient"
 	"mangahub/internal/config"
 	"mangahub/internal/tui"
 )
@@ -42,7 +43,25 @@ func main() {
 	details := tui.NewDetailsScreen(app)
 	browser := tui.NewBrowserScreen(app, details)
 	discussion := tui.NewDiscussionScreen(app)
+	notifications := tui.NewNotificationsScreen(app)
+	var library *tui.LibraryScreen
+	updateChapter := tui.NewUpdateChapterScreen(app, func(entry apiclient.LibraryEntry) {
+		library.ApplyEntry(entry)
+	})
+	library = tui.NewLibraryScreen(app, updateChapter.LoadEntry)
+	connections := newUserConnections(app, library, notifications)
+	login := tui.NewLoginScreen(app, func(_, token string) {
+		library.Clear()
+		connections.start(token)
+		library.Refresh()
+	}, func() {
+		connections.stop()
+		library.Clear()
+	})
 
+	if err := app.Register(tui.PageLogin, login.Primitive()); err != nil {
+		log.Fatal(err)
+	}
 	if err := app.Register(tui.PageBrowser, browser.Primitive()); err != nil {
 		log.Fatal(err)
 	}
@@ -50,6 +69,15 @@ func main() {
 		log.Fatal(err)
 	}
 	if err := app.Register(tui.PageDiscussion, discussion.Primitive()); err != nil {
+		log.Fatal(err)
+	}
+	if err := app.Register(tui.PageLibrary, library.Primitive()); err != nil {
+		log.Fatal(err)
+	}
+	if err := app.Register(tui.PageUpdateChapter, updateChapter.Primitive()); err != nil {
+		log.Fatal(err)
+	}
+	if err := app.Register(tui.PageNotifications, notifications.Primitive()); err != nil {
 		log.Fatal(err)
 	}
 	if err := app.Register(tui.PageStatus, tui.NewStatusScreen(app)); err != nil {
@@ -61,6 +89,7 @@ func main() {
 
 	app.Navigate(tui.PageBrowser)
 	browser.Search("")
+	defer connections.stop()
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
