@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"mangahub/internal/apiclient"
@@ -15,6 +16,7 @@ type LibraryScreen struct {
 	app      *App
 	root     *tview.Flex
 	list     *tview.List
+	actions  *tview.Form
 	entries  []apiclient.LibraryEntry
 	onUpdate func(apiclient.LibraryEntry)
 }
@@ -29,19 +31,39 @@ func NewLibraryScreen(app *App, onUpdate func(apiclient.LibraryEntry)) *LibraryS
 	screen.list.SetSelectedFunc(func(index int, _, _ string, _ rune) {
 		screen.updateSelected(index)
 	})
-	actions := tview.NewForm().
+	screen.actions = tview.NewForm().
 		AddButton("Refresh", screen.Refresh).
 		AddButton("Update Selected", func() {
 			screen.updateSelected(screen.list.GetCurrentItem())
 		})
 	screen.root = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(screen.list, 0, 1, true).
-		AddItem(actions, 3, 0, false)
+		AddItem(screen.actions, 3, 0, false)
+	screen.root.SetInputCapture(screen.captureKey)
 	screen.showEntries()
 	return screen
 }
 
 func (s *LibraryScreen) Primitive() tview.Primitive { return s.root }
+
+// captureKey lets Tab leave the list for the buttons and Shift+Tab return.
+// Without it the list uses Tab to move its selection (the arrows still do).
+func (s *LibraryScreen) captureKey(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyTab:
+		if s.list.HasFocus() {
+			s.actions.SetFocus(0)
+			s.app.SetFocus(s.actions)
+			return nil
+		}
+	case tcell.KeyBacktab:
+		if s.actions.HasFocus() {
+			s.app.SetFocus(s.list)
+			return nil
+		}
+	}
+	return event
+}
 
 func (s *LibraryScreen) Clear() {
 	s.entries = nil
