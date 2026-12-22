@@ -49,6 +49,7 @@ func main() {
 		library.ApplyEntry(entry)
 	})
 	library = tui.NewLibraryScreen(app, updateChapter.LoadEntry)
+	details.SetOnAdded(library.ApplyEntry)
 	connections := newUserConnections(app, library, notifications)
 	login := tui.NewLoginScreen(app, func(_, token string) {
 		library.Clear()

@@ -20,6 +20,7 @@ type DetailsScreen struct {
 	view     *tview.TextView
 	form     *tview.Form
 	selected apiclient.Manga
+	onAdded  func(apiclient.LibraryEntry)
 }
 
 func NewDetailsScreen(app *App) *DetailsScreen {
@@ -36,6 +37,12 @@ func NewDetailsScreen(app *App) *DetailsScreen {
 		AddItem(screen.form, 3, 0, false)
 	screen.root.SetInputCapture(screen.captureKey)
 	return screen
+}
+
+// SetOnAdded sets what runs, on the UI goroutine, after a manga was added to
+// the library, so the library screen can show it without another request.
+func (s *DetailsScreen) SetOnAdded(onAdded func(apiclient.LibraryEntry)) {
+	s.onAdded = onAdded
 }
 
 func (s *DetailsScreen) Primitive() tview.Primitive {
@@ -86,7 +93,7 @@ func (s *DetailsScreen) addToLibrary() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_, err := s.app.APIClientSnapshot().AddToLibrary(ctx, id, "")
+		entry, err := s.app.APIClientSnapshot().AddToLibrary(ctx, id, "")
 		if err != nil {
 			var apiErr *apiclient.APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
@@ -96,7 +103,12 @@ func (s *DetailsScreen) addToLibrary() {
 			s.app.Notify("Add to library failed: " + err.Error())
 			return
 		}
-		s.app.Notify("Added to your library")
+		s.app.QueueUpdateDraw(func() {
+			if s.onAdded != nil {
+				s.onAdded(entry)
+			}
+			s.app.Notify("Added to your library")
+		})
 	}()
 }
 
